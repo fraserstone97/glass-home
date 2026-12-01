@@ -170,8 +170,35 @@ public class MainActivity extends Activity {
     final List<View> tiles = new ArrayList<>();
     final Handler handler = new Handler(Looper.getMainLooper());
 
-    FrameLayout root;
+    Root root;
     ImageView wallView;
+
+    /**
+     * Home's root. While something opaque fills the screen inside it (the App Switcher's dimmed
+     * picture), only that is drawn: Home's picture, the dock's glass and its tiles beneath were
+     * drawn every frame unseen, about 20 ms of this GPU a frame while the cards slid. Focus and
+     * everything else under it stay as they are; they're only not drawn.
+     */
+    static final class Root extends FrameLayout {
+        View cover;
+
+        Root(Context c) {
+            super(c);
+        }
+
+        /** Draws only this child from now on (null: all of them again). */
+        void cover(View v) {
+            if (cover == v) return;
+            cover = v;
+            invalidate();
+        }
+
+        @Override
+        protected boolean drawChild(android.graphics.Canvas c, View child, long time) {
+            if (cover != null && child != cover) return false;
+            return super.drawChild(c, child, time);
+        }
+    }
     /**
      * Top shelf carousel: crossfading backdrops + info panel. heroFront is the newest picture,
      * heroBack the one it fades in over; heroUnder is a third, so a press mid-fade carries on from
@@ -252,12 +279,15 @@ public class MainActivity extends Activity {
     /** Fades the status row (clock pill and gear) out while Control Centre is open, and back. */
     void statusRow(boolean show) {
         if (clockBox == null) return;
+        if (!show) underPanel = onScreen;  // Control Centre is opening over Home itself, not over an app
         clockBox.animate().cancel();
         // Hiding is instant: the panel covers that corner, and animating Home behind it costs the
         // slide-in its frames on this GPU. Coming back fades in once the panel has gone, only as far
-        // as the scroll allows (down in the app grid it stays hidden).
+        // as the scroll allows (down in the app grid it stays hidden). Not at once: for ~100 ms after
+        // the panel's 210 ms close, Home's return to the front and the panel's teardown hold the UI
+        // thread (resume, window relayout, focus, destroy: ~30 ms), which cut the fade's first frames.
         if (!show) clockBox.setAlpha(0f);
-        else clockBox.animate().alpha(statusFocused() ? 1f : clockAlpha()).setStartDelay(200).setDuration(320)
+        else clockBox.animate().alpha(statusFocused() ? 1f : clockAlpha()).setStartDelay(340).setDuration(320)
                 .setInterpolator(EASE).start();
     }
     LinearLayout titleBox;
@@ -478,6 +508,9 @@ public class MainActivity extends Activity {
     /** Home went out of sight (an app in front) and hasn't been back in front since. */
     boolean away;
 
+    /** Control Centre is (or was just) open over Home, which stayed on screen behind it. */
+    boolean underPanel;
+
     @Override
     protected void onResume() {
         super.onResume();
@@ -501,9 +534,14 @@ public class MainActivity extends Activity {
         if (appOpened) {
             handler.removeCallbacks(returnRun);
             handler.postDelayed(returnRun, 700);  // in case the callback never comes
+        } else if (underPanel) {
+            // Back from Control Centre, which only covered a corner of Home: the refresh waits for
+            // the clock's fade back in (statusRow; it ends ~400 ms after this) rather than cutting it.
+            handler.postDelayed(resumeWork, 500);
         } else {
             handler.post(resumeWork);
         }
+        underPanel = false;
         // Setup not finished (e.g. Home was pressed during it): pick it up again.
         if (!SetupActivity.done(this)) {
             startActivity(new Intent(this, SetupActivity.class));
@@ -643,7 +681,7 @@ public class MainActivity extends Activity {
     // ---------------------------------------------------------------- layout
 
     void buildChrome() {
-        root = new FrameLayout(this);
+        root = new Root(this);
         root.setBackground(null);
 
         // One ambient wallpaper for every app. It is drawn tiny and upscaled, so it is already

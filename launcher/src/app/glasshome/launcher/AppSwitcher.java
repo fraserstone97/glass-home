@@ -52,6 +52,8 @@ final class AppSwitcher {
     /** The key whose press began while the switcher was up: only its release acts. */
     int pressed = -1;
     volatile boolean closing;
+    /** The backdrop is Home's picture (opaque), not the plain dim. */
+    boolean blurred;
 
     /** Finds the apps you've used (off the main thread), shows them, then draws their cards. */
     static void open(MainActivity home) {
@@ -162,6 +164,7 @@ final class AppSwitcher {
         backdrop = new ImageView(home);
         backdrop.setScaleType(ImageView.ScaleType.CENTER_CROP);
         Bitmap blur = home.heroDrawer != null ? home.heroDrawer : home.wallBlur;
+        blurred = blur != null;
         if (blur != null) {
             backdrop.setImageBitmap(blur);
             backdrop.setColorFilter(0xA6000000, PorterDuff.Mode.SRC_ATOP);
@@ -233,7 +236,12 @@ final class AppSwitcher {
 
         // In: the picture dims up while the cards rise into place, the nearest first.
         riseEnd = SystemClock.uptimeMillis() + 670;  // 560 ms, after up to 105 ms of stagger
-        backdrop.animate().alpha(1f).setDuration(260).setInterpolator(MainActivity.EASE).start();
+        backdrop.animate().alpha(1f).setDuration(260).setInterpolator(MainActivity.EASE).withEndAction(() -> {
+            // Home's picture fully dimmed over the whole screen: Home beneath it isn't drawn while
+            // the switcher is up (see MainActivity.Root). Only over a picture, which is opaque;
+            // the plain dim lets a trace of Home through.
+            if (!closing && blurred) home.root.cover(layer);
+        }).start();
         for (int k = 0; k < cells.size(); k++) {
             View c = cells.get(k);
             float s = rest(k);
@@ -347,6 +355,7 @@ final class AppSwitcher {
         if (closing) return;
         closing = true;
         home.switcher = null;
+        home.root.cover(null);  // Home drawn again before the picture over it fades
         for (View c : cells) {
             c.animate().scaleX(c.getScaleX() * 0.94f).scaleY(c.getScaleY() * 0.94f).alpha(0f).setStartDelay(0)
                     .setDuration(200).setInterpolator(MainActivity.EASE).start();
@@ -363,6 +372,7 @@ final class AppSwitcher {
     void dismissNow() {
         closing = true;
         home.switcher = null;
+        home.root.cover(null);
         home.root.removeView(layer);
     }
 }
