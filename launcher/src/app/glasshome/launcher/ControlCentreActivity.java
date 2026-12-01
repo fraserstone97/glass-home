@@ -28,9 +28,10 @@ import java.util.Locale;
 /**
  * Control Centre: a glass panel in the top-right corner of the screen, over Home or any app.
  * Opened by the gear on Home and by the remote's Quick Settings button (KeysService); a second
- * press, Back, or opening anything closes it. It holds what a TV needs at hand, like the quick
- * panels on Google TV, LG and Samsung sets: power, Home and settings beside the time, then
- * inputs, picture, sound, network, Bluetooth, sleep timer and screen saver.
+ * press, Back, opening anything, or the TV putting something of its own over it closes it. It
+ * holds what a TV needs at hand, like the quick panels on Google TV, LG and Samsung sets: power,
+ * Home and settings beside the time, what's playing with play/pause, then inputs, picture, sound,
+ * network, Bluetooth, sleep timer and screen saver.
  */
 public class ControlCentreActivity extends Activity {
 
@@ -200,6 +201,24 @@ public class ControlCentreActivity extends Activity {
     }
 
     @Override
+    public void onWindowFocusChanged(boolean has) {
+        super.onWindowFocusChanged(has);
+        if (has || closing || isFinishing()) return;
+        // Something of the TV's own came up over the panel: its Input button's bar is a window, not
+        // a page, so the panel isn't paused and would stay up behind it. It goes, as it does for
+        // anything opened from it. (The volume bar takes no focus, so volume leaves it open.)
+        root.postDelayed(() -> {
+            if (!hasWindowFocus() && !closing && !isFinishing()) close();
+        }, 100);
+    }
+
+    @Override
+    protected void onDestroy() {
+        forgetMedia();
+        super.onDestroy();
+    }
+
+    @Override
     protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
         close();  // Quick Settings pressed again
@@ -320,6 +339,7 @@ public class ControlCentreActivity extends Activity {
             });
             button("house", "Home", v -> open(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)));
             button("gear", "Settings", v -> open(new Intent(Settings.ACTION_SETTINGS)));
+            nowPlayingRow();
             Tiles g = new Tiles(dp(TILE_W), dp(TILE_H), dp(GAP));
             if (Inputs.any(this)) g.add("hdmi", "Inputs", null, this::showInputs);
             g.add("picture", "Picture", null,
@@ -337,6 +357,162 @@ public class ControlCentreActivity extends Activity {
             if (back != null) back.requestFocus();
             else if (g.first != null) g.first.requestFocus();
         });
+    }
+
+    // ---------------------------------------------------------------- now playing
+
+    /** How long something paused still shows as Now Playing: a show paused for a cup of tea, not last night's. */
+    static final long PAUSED_SHOWN_MS = 30 * 60_000;
+
+    /** The app playing (or just paused) whose row is on the main page, and its play/pause button. */
+    android.media.session.MediaController media;
+    ImageView playPause;
+    final android.media.session.MediaController.Callback mediaChanged = new android.media.session.MediaController.Callback() {
+        @Override public void onPlaybackStateChanged(android.media.session.PlaybackState s) {
+            showPlayState();
+        }
+
+        @Override public void onSessionDestroyed() {
+            showPlayState();
+        }
+    };
+
+    /**
+     * Now Playing, as at the top of tvOS's Control Centre: what an app is playing or has just
+     * paused (Spotify behind Home, a film under the panel), its picture, name and app, with a
+     * play/pause button beside it. The row opens the app; the button plays or pauses it where it is.
+     * Media sessions come through MediaListener (install.sh allows it); without that there's no row.
+     */
+    void nowPlayingRow() {
+        forgetMedia();
+        android.media.session.MediaController m = playingNow();
+        if (m == null) return;
+        media = m;
+        LinearLayout row = new LinearLayout(this);
+        row.setClipChildren(false);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.bottomMargin = dp(GAP);
+        body.addView(row, lp);
+        String app = appLabel(m.getPackageName());
+        String[] words = mediaWords(m, app);
+        int h = dp(TILE_H), w = dp(2 * TILE_W + GAP) - h - dp(GAP);
+        View t = tile(row, w, h, null, mediaArt(m), words[0], () -> words[1], v -> openPlaying());
+        t.setTag("Now Playing");
+        space(row, dp(GAP));
+        playPause = (ImageView) circle(row, h, "pause", v -> {
+            android.media.session.PlaybackState s = media.getPlaybackState();
+            if (s != null && playing(s)) media.getTransportControls().pause();
+            else media.getTransportControls().play();
+        });
+        showPlayState();
+        m.registerCallback(mediaChanged, new android.os.Handler(getMainLooper()));
+    }
+
+    void forgetMedia() {
+        if (media != null) media.unregisterCallback(mediaChanged);
+        media = null;
+        playPause = null;
+    }
+
+    /** The button shows what it will do: pause while playing, play while paused. */
+    void showPlayState() {
+        if (playPause == null || media == null) return;
+        android.media.session.PlaybackState s = media.getPlaybackState();
+        boolean on = s != null && playing(s);
+        playPause.setImageBitmap(Glyphs.get(on ? "pause" : "play", dp(20), Color.WHITE));
+        playPause.setContentDescription(on ? "Pause" : "Play");
+    }
+
+    static boolean playing(android.media.session.PlaybackState s) {
+        int st = s.getState();
+        return st == android.media.session.PlaybackState.STATE_PLAYING
+                || st == android.media.session.PlaybackState.STATE_BUFFERING
+                || st == android.media.session.PlaybackState.STATE_FAST_FORWARDING
+                || st == android.media.session.PlaybackState.STATE_REWINDING;
+    }
+
+    /** The app playing now, else the one paused most recently within PAUSED_SHOWN_MS; null if none. */
+    android.media.session.MediaController playingNow() {
+        java.util.List<android.media.session.MediaController> all;
+        try {
+            all = getSystemService(android.media.session.MediaSessionManager.class)
+                    .getActiveSessions(new android.content.ComponentName(this, MediaListener.class));
+        } catch (SecurityException e) {
+            return null;  // not allowed on this TV
+        }
+        long now = android.os.SystemClock.elapsedRealtime();
+        android.media.session.MediaController paused = null;
+        for (android.media.session.MediaController m : all) {
+            android.media.session.PlaybackState s = m.getPlaybackState();
+            if (s == null || getPackageName().equals(m.getPackageName())) continue;
+            if (Suggestions.launchIntent(this, m.getPackageName()) == null) continue;  // the TV's own (Bluetooth audio)
+            if (playing(s)) return m;
+            if (paused == null && s.getState() == android.media.session.PlaybackState.STATE_PAUSED
+                    && now - s.getLastPositionUpdateTime() < PAUSED_SHOWN_MS) paused = m;
+        }
+        return paused;
+    }
+
+    /** The title, and below it the artist or the show, else the app; the app's name alone when there's no title. */
+    static String[] mediaWords(android.media.session.MediaController m, String app) {
+        android.media.MediaMetadata md = m.getMetadata();
+        String title = null, sub = null;
+        if (md != null) {
+            title = first(md, android.media.MediaMetadata.METADATA_KEY_DISPLAY_TITLE, android.media.MediaMetadata.METADATA_KEY_TITLE);
+            sub = first(md, android.media.MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, android.media.MediaMetadata.METADATA_KEY_ARTIST,
+                    android.media.MediaMetadata.METADATA_KEY_ALBUM_ARTIST);
+        }
+        if (title == null) return new String[]{app, "Now Playing"};
+        return new String[]{title, sub != null && !sub.equals(title) ? sub : app};
+    }
+
+    static String first(android.media.MediaMetadata md, String... keys) {
+        for (String k : keys) {
+            CharSequence v = md.getText(k);
+            if (v != null && v.toString().trim().length() > 0) return v.toString().trim();
+        }
+        return null;
+    }
+
+    /** The playing thing's own picture (album art, a show's still), else the app's icon. */
+    Drawable mediaArt(android.media.session.MediaController m) {
+        android.media.MediaMetadata md = m.getMetadata();
+        if (md != null) {
+            for (String k : new String[]{android.media.MediaMetadata.METADATA_KEY_DISPLAY_ICON,
+                    android.media.MediaMetadata.METADATA_KEY_ART, android.media.MediaMetadata.METADATA_KEY_ALBUM_ART}) {
+                android.graphics.Bitmap b = md.getBitmap(k);
+                if (b != null && b.getWidth() > 0 && b.getHeight() > 0) {
+                    // Drawn at 34 dp: scaled once here, not from a 640 px original every frame.
+                    int s = dp(34);
+                    int side = Math.min(b.getWidth(), b.getHeight());
+                    android.graphics.Bitmap sq = android.graphics.Bitmap.createBitmap(b, (b.getWidth() - side) / 2,
+                            (b.getHeight() - side) / 2, side, side);
+                    return new android.graphics.drawable.BitmapDrawable(getResources(),
+                            android.graphics.Bitmap.createScaledBitmap(sq, s, s, true));
+                }
+            }
+        }
+        try {
+            return getPackageManager().getApplicationIcon(m.getPackageName());
+        } catch (PackageManager.NameNotFoundException e) {
+            return null;
+        }
+    }
+
+    String appLabel(String pkg) {
+        try {
+            PackageManager pm = getPackageManager();
+            return pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString();
+        } catch (PackageManager.NameNotFoundException e) {
+            return pkg;
+        }
+    }
+
+    /** Back to the app that's playing, as it was left. */
+    void openPlaying() {
+        if (media == null) return;
+        Intent i = Suggestions.launchIntent(this, media.getPackageName());
+        if (i != null) open(i);
     }
 
     /** A control's own page in the same panel (it keeps its size, as tvOS's does). Back returns. */
@@ -602,6 +778,11 @@ public class ControlCentreActivity extends Activity {
      * then its name with its state below. Text only (no glyph) for a sub-page's choices.
      */
     View tile(LinearLayout parent, int w, int h, String glyph, String title, Status status, View.OnClickListener click) {
+        return tile(parent, w, h, glyph, null, title, status, click);
+    }
+
+    /** The same with a picture in place of the glyph (Now Playing's art), its corners rounded, never tinted. */
+    View tile(LinearLayout parent, int w, int h, String glyph, Drawable art, String title, Status status, View.OnClickListener click) {
         Glass white = glass(h / 2f);  // a capsule
         LinearLayout t = new LinearLayout(this);
         t.setGravity(Gravity.CENTER_VERTICAL);
@@ -622,11 +803,25 @@ public class ControlCentreActivity extends Activity {
             gi.setImageBitmap(Glyphs.get(glyph, dp(16), Color.WHITE));
             gi.setColorFilter(tone[0]);
             t.addView(gi, new LinearLayout.LayoutParams(dp(16), dp(16)));
+        } else if (art != null) {
+            ImageView ai = new ImageView(this);
+            ai.setImageDrawable(art);
+            ai.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            int r = dp(8);
+            ai.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                @Override
+                public void getOutline(View v, android.graphics.Outline o) {
+                    o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), r);
+                }
+            });
+            ai.setClipToOutline(true);
+            t.addView(ai, new LinearLayout.LayoutParams(dp(34), dp(34)));
         }
         LinearLayout words = new LinearLayout(this);
         words.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(0, -2, 1f);
         if (gi != null) wp.leftMargin = dp(8);
+        else if (art != null) wp.leftMargin = dp(10);
         t.addView(words, wp);
         TextView tt = label(12f, "semibold", title);
         words.addView(tt);
@@ -746,17 +941,57 @@ public class ControlCentreActivity extends Activity {
         return wifi != null && !wifi.equals(NOT_CONNECTED) && !wifi.equals(ETHERNET) && !wifi.equals(CONNECTED);
     }
 
+    /**
+     * Where the TV's sound is going: the output Android routes films and music to, named as the TV
+     * names it. What's on the far end of HDMI ARC (speakers, a soundbar, an amplifier) is known
+     * only to the TV's system apps, so it's called by its connection, not guessed at.
+     */
     String audioOutput() {
         android.media.AudioManager am = getSystemService(android.media.AudioManager.class);
-        for (android.media.AudioDeviceInfo d : am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)) {
-            switch (d.getType()) {
-                case android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP: return d.getProductName() + "";
-                case android.media.AudioDeviceInfo.TYPE_HDMI_ARC:
-                case android.media.AudioDeviceInfo.TYPE_HDMI_EARC: return "Soundbar";
-                default: break;
+        java.util.List<android.media.AudioDeviceInfo> to = null;
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            try {
+                to = am.getAudioDevicesForAttributes(new android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA).build());
+            } catch (RuntimeException ignored) {
+                // not answered on this TV: guessed from what's connected below
             }
         }
-        return "TV Speakers";
+        if (to == null || to.isEmpty()) {
+            // Before Android 13: the first of Bluetooth, HDMI ARC or optical that's connected,
+            // else the TV's own speakers.
+            to = new java.util.ArrayList<>();
+            for (android.media.AudioDeviceInfo d : am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)) {
+                if (to.isEmpty() && !"TV Speakers".equals(outputName(d)) && outputName(d) != null) to.add(d);
+            }
+        }
+        StringBuilder s = new StringBuilder();
+        for (android.media.AudioDeviceInfo d : to) {
+            String n = outputName(d);
+            if (n == null || s.indexOf(n) >= 0) continue;
+            if (s.length() > 0) s.append(" + ");  // the TCL's dual modes: TV speakers and optical at once
+            s.append(n);
+        }
+        return s.length() > 0 ? s.toString() : "TV Speakers";
+    }
+
+    /** An output's name as the TV's own settings give it; null for outputs that aren't for listening. */
+    static String outputName(android.media.AudioDeviceInfo d) {
+        switch (d.getType()) {
+            case android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER: return "TV Speakers";
+            case android.media.AudioDeviceInfo.TYPE_HDMI_ARC: return "HDMI ARC";
+            case android.media.AudioDeviceInfo.TYPE_HDMI_EARC: return "HDMI eARC";
+            case android.media.AudioDeviceInfo.TYPE_LINE_DIGITAL: return "Optical";
+            case android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES:
+            case android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET:
+            case android.media.AudioDeviceInfo.TYPE_USB_HEADSET: return "Headphones";
+            case android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP:
+            case android.media.AudioDeviceInfo.TYPE_BLE_HEADSET:
+            case android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER:
+                CharSequence n = d.getProductName();
+                return n != null && n.length() > 0 ? n.toString() : "Bluetooth";
+            default: return null;
+        }
     }
 
     String timerState() {
