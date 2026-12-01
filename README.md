@@ -9,8 +9,9 @@ saver. Plus the scripts to strip the ads and tracking out of your TV, the way it
 | | |
 |---|---|
 | ![An app's shelf](docs/screenshots/app-shelf.jpg) | ![Control Centre](docs/screenshots/control-centre.jpg) |
-| ![Title page](docs/screenshots/title-page.jpg) | ![Screen saver](docs/screenshots/screen-saver.jpg) |
-| ![Apps](docs/screenshots/apps.jpg) | ![Settings](docs/screenshots/settings.jpg) |
+| ![Search](docs/screenshots/search.jpg) | ![Title page](docs/screenshots/title-page.jpg) |
+| ![Guide](docs/screenshots/guide.jpg) | ![Apps](docs/screenshots/apps.jpg) |
+| ![Settings](docs/screenshots/settings.jpg) | ![Screen saver](docs/screenshots/screen-saver.jpg) |
 
 Built for a TCL C6K Google TV in the UK, and it works on any Android TV or Google TV running
 Android 7 or newer.
@@ -25,9 +26,10 @@ Android 7 or newer.
   its colour from the picture behind it, with spring motion on every focus change.
 - **Apps open out of their tile**, the way they do on Apple TV, and Home brings you back to the
   app you left. Press Home twice for the **App Switcher**: your recent apps as big cards.
-- **Control Centre** (the gear, or your remote's Quick Settings button, from any app): inputs,
-  picture, sound, Wi-Fi, Bluetooth, sleep timer, screen saver and Glass Home's settings, as a glass
-  panel over whatever you're watching.
+- **Control Centre** (the gear, or your remote's Quick Settings button, from any app): what's
+  playing, with play/pause and a way back to its app, then inputs, picture, sound (and where it's
+  going: TV speakers, HDMI ARC, Bluetooth), Wi-Fi, Bluetooth, sleep timer, screen saver and Glass
+  Home's settings, as a glass panel over whatever you're watching.
 - **Search that understands you.** Type, or hold the mic button and ask the way you'd ask a
   person: *slow horses*, *films like Inception*, *comedies with Will Ferrell*, *films directed by
   Greta Gerwig*, *documentaries about space*, *80s films*, *kids films*, *what's new on Netflix*,
