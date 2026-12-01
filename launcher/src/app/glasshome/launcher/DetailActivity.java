@@ -989,7 +989,9 @@ public class DetailActivity extends Activity {
     static SpannableStringBuilder label(SpannableStringBuilder sb, String s) {
         int at = sb.length();
         sb.append(s);
-        sb.setSpan(new ForegroundColorSpan(0x80FFFFFF), at, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        // 65%, not 50%: the credits sit on the artwork's light side, where a half-white label (and
+        // its shadow, which fades with it) all but vanished on mid-grey (Severance's filing cabinets).
+        sb.setSpan(new ForegroundColorSpan(0xA6FFFFFF), at, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         return sb;
     }
 
