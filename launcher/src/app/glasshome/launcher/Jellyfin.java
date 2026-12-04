@@ -28,6 +28,8 @@ import java.util.Set;
  */
 final class Jellyfin {
     static final String WHOLPHIN = "com.github.damontecres.wholphin";
+    /** Glassfin, an Apple TV-style Jellyfin app (a Wholphin fork): it takes Wholphin's place. */
+    static final String GLASSFIN = "app.glasshome.glassfin";
     static final String K_SERVER = "server", K_NAME = "name", K_TOKEN = "token", K_USER = "user", K_ID = "id",
             K_SYNCED = "synced", K_TRIED = "tried", K_REJECTED = "rejected";
     /** How long a shelf is reused before it's fetched again. */
@@ -313,9 +315,35 @@ final class Jellyfin {
     }
 
     static void play(Context c, String id) {
-        Suggestions.start(c, new android.content.Intent(android.content.Intent.ACTION_VIEW,
-                android.net.Uri.parse("wholphin://view?itemId=" + id)).setPackage(WHOLPHIN)
-                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+        Suggestions.start(c, view(id, player(c)));
+    }
+
+    /** The apps that play your library: their cards get the library's Top Shelf. */
+    static boolean isPlayer(String pkg) {
+        return WHOLPHIN.equals(pkg) || GLASSFIN.equals(pkg);
+    }
+
+    /** The app your library opens in: Glassfin when it's installed, else Wholphin. */
+    static String player(Context c) {
+        return Suggestions.installed(c, GLASSFIN) ? GLASSFIN : WHOLPHIN;
+    }
+
+    /** True for a title from your library (the shelf saves them as wholphin:// links). */
+    static boolean isLibraryLink(String link) {
+        return link != null && (link.startsWith("wholphin://") || link.startsWith("glassfin://"));
+    }
+
+    /** A library title's id, from its link. */
+    static String itemId(String link) {
+        return android.net.Uri.parse(link).getQueryParameter("itemId");
+    }
+
+    /** Opens a library title's page in [pkg], each app with its own link scheme. */
+    static android.content.Intent view(String id, String pkg) {
+        String scheme = GLASSFIN.equals(pkg) ? "glassfin" : "wholphin";
+        return new android.content.Intent(android.content.Intent.ACTION_VIEW,
+                android.net.Uri.parse(scheme + "://view?itemId=" + id)).setPackage(pkg)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
     }
 
     // ---------------------------------------------------------------- the shelf

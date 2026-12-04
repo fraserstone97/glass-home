@@ -71,6 +71,8 @@ public class MainActivity extends Activity {
     static final String FOLDER_KEY = "special:folder";
     static final String PREF_ORDER = "order";
     static final String PREF_HIDDEN = "hidden";
+    /** Set once Glassfin has swapped places with Wholphin on the row (swapInGlassfin). */
+    static final String PREF_GLASSFIN_SWAP = "glassfin_swap_1";
     static final String TV_SETTINGS = "com.android.tv.settings";
 
     /** Packages placed first (in this order) until the user rearranges the grid. */
@@ -2784,7 +2786,7 @@ public class MainActivity extends Activity {
         // Top Shelf turned off: no app's titles either (their saved shelves are still on disk).
         if (!Suggestions.showRecs(this) || !Suggestions.ready(this)) return;
         String pkg = dock && a != null ? a.pkg : null;
-        List<Suggestions.Item> own = pkg == null ? null : Jellyfin.WHOLPHIN.equals(pkg) ? jellyfinShelf()
+        List<Suggestions.Item> own = pkg == null ? null : Jellyfin.isPlayer(pkg) ? jellyfinShelf()
                 : Suggestions.forService(this, pkg);
         if (own == null || own.size() < 2) pkg = null;
         if (java.util.Objects.equals(pkg, shelfPkg)) return;
@@ -3330,9 +3332,9 @@ public class MainActivity extends Activity {
         heroBtnText.setText(p != null && !installed(p.pkg) ? "Get " + p.name : "\u25B6  Open");
         // The service's own app icon as its badge.
         Drawable appIcon = null;
-        boolean mine = it.link != null && it.link.startsWith("wholphin://");
+        boolean mine = Jellyfin.isLibraryLink(it.link);
         if (mine) heroBtnText.setText("\u25B6  Play");
-        String badge = mine ? Jellyfin.WHOLPHIN : p != null ? p.pkg : null;
+        String badge = mine ? libraryApp() : p != null ? p.pkg : null;
         if (badge != null && installed(badge)) appIcon = badgeIcon(badge);
         heroProvider.setImageDrawable(appIcon);
         heroProvider.setVisibility(appIcon == null ? View.GONE : View.VISIBLE);
@@ -3346,6 +3348,14 @@ public class MainActivity extends Activity {
     /** Apps' icons and whether they're installed, asked on every slide: kept until an app changes. */
     final Map<String, Drawable> badges = new java.util.HashMap<>();
     final Map<String, Boolean> installedApps = new java.util.HashMap<>();
+
+    /**
+     * The app library titles open in: the one whose card the shelf is on (Glassfin's or
+     * Wholphin's), else Glassfin when it's installed.
+     */
+    String libraryApp() {
+        return Jellyfin.isPlayer(shelfPkg) && installed(shelfPkg) ? shelfPkg : Jellyfin.player(this);
+    }
 
     boolean installed(String pkg) {
         Boolean b = installedApps.get(pkg);
@@ -3653,11 +3663,11 @@ public class MainActivity extends Activity {
 
     void openHeroItem(Suggestions.Item it) {
         String pkg;
-        if (it.link != null && it.link.startsWith("wholphin://")) {
-            // Your own library: straight to the title's page in Wholphin.
-            if (!Suggestions.start(this, new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(it.link))
-                    .setPackage(Jellyfin.WHOLPHIN).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))) return;
-            pkg = Jellyfin.WHOLPHIN;
+        if (Jellyfin.isLibraryLink(it.link)) {
+            // Your own library: straight to the title's page, in the app whose card the shelf
+            // belongs to (Glassfin or Wholphin).
+            pkg = libraryApp();
+            if (!Suggestions.start(this, Jellyfin.view(Jellyfin.itemId(it.link), pkg))) return;
         } else {
             Suggestions.Provider p = it.provider();
             pkg = p != null && installed(p.pkg) ? p.pkg : null;
@@ -4265,6 +4275,10 @@ public class MainActivity extends Activity {
             }
         }
         apps.addAll(rest);
+        if (swapInGlassfin()) {
+            partition();
+            return;
+        }
         // The More Apps card shows the first apps inside it: drawn again only when they change.
         List<AppEntry> first = new ArrayList<>(hiddenApps.subList(0, Math.min(FOLDER_SHOWS, hiddenApps.size())));
         if (!first.equals(folderShows)) {
@@ -4511,6 +4525,37 @@ public class MainActivity extends Activity {
         if (!folderMode || !hiddenApps.isEmpty()) return;
         folderMode = false;
         weatherCard.setAlpha(weatherAlpha());
+    }
+
+    /**
+     * Once (glassfin_swap_1): Glassfin's card takes Wholphin's
+     * place on the row and Wholphin's takes Glassfin's, or goes into More Apps if Glassfin was in
+     * there. Only while Wholphin is on the row and both are installed; true when it moved them,
+     * with the new order and More Apps saved.
+     */
+    boolean swapInGlassfin() {
+        if (prefs.getBoolean(PREF_GLASSFIN_SWAP, false)) return false;
+        AppEntry w = null, g = null;
+        for (AppEntry e : all.values()) {
+            if (Jellyfin.WHOLPHIN.equals(e.pkg)) w = e;
+            else if (Jellyfin.GLASSFIN.equals(e.pkg)) g = e;
+        }
+        if (w == null || g == null) return false;
+        int iw = apps.indexOf(w), ig = apps.indexOf(g);
+        if (iw >= 0) {
+            Set<String> hidden = new HashSet<>(prefs.getStringSet(PREF_HIDDEN, Collections.emptySet()));
+            apps.set(iw, g);
+            if (ig >= 0) {
+                apps.set(ig, w);
+            } else {
+                hidden.remove(g.key);
+                hidden.add(w.key);
+            }
+            prefs.edit().putStringSet(PREF_HIDDEN, hidden).apply();
+            saveOrder();
+        }
+        prefs.edit().putBoolean(PREF_GLASSFIN_SWAP, true).apply();
+        return iw >= 0;
     }
 
     void saveOrder() {
