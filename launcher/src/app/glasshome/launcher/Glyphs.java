@@ -180,6 +180,26 @@ final class Glyphs {
                 path.close();
                 c.drawPath(path, p);
                 break;
+            case "speaker.slash": {  // speaker.slash.fill: a solid speaker crossed out, with a clear gap along the slash
+                p.setStyle(Paint.Style.FILL);
+                p.setPathEffect(new android.graphics.CornerPathEffect(s * 0.05f));
+                path.addRect(s * 0.12f, s * 0.35f, s * 0.35f, s * 0.65f, Path.Direction.CW);  // the magnet
+                path.moveTo(s * 0.31f, s * 0.35f);  // the cone, overlapping it so the corners join smoothly
+                path.lineTo(s * 0.6f, s * 0.13f);
+                path.lineTo(s * 0.6f, s * 0.87f);
+                path.lineTo(s * 0.31f, s * 0.65f);
+                path.close();
+                c.drawPath(path, p);
+                p.setPathEffect(null);
+                p.setStyle(Paint.Style.STROKE);
+                Paint cut = new Paint(Paint.ANTI_ALIAS_FLAG);
+                cut.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR));
+                cut.setStrokeCap(Paint.Cap.ROUND);
+                cut.setStrokeWidth(s * 0.19f);
+                c.drawLine(s * 0.13f, s * 0.12f, s * 0.87f, s * 0.88f, cut);
+                c.drawLine(s * 0.13f, s * 0.12f, s * 0.87f, s * 0.88f, p);
+                break;
+            }
             case "timer":  // a ring open at the upper left, a stem down from its top, the hand pointing up-left
                 r.set(m - s * 0.34f, m - s * 0.34f, m + s * 0.34f, m + s * 0.34f);
                 c.drawArc(r, -95, 323, false, p);

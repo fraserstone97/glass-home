@@ -195,8 +195,15 @@ public class ControlCentreActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        SpeakerMute.cover("controlcentre", true);  // the corner pill would sit on the sheet's corner
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
+        SpeakerMute.cover("controlcentre", false);
         if (!isFinishing()) finish();  // anything opened from here replaces the panel
     }
 
@@ -344,7 +351,7 @@ public class ControlCentreActivity extends Activity {
             if (Inputs.any(this)) g.add("hdmi", "Inputs", null, this::showInputs);
             g.add("picture", "Picture", null,
                     v -> open(tvSettings(Settings.ACTION_DISPLAY_SETTINGS, Settings.ACTION_SETTINGS)));
-            g.add("audio", "Sound", this::audioOutput,
+            g.add("audio", "Sound", () -> SpeakerMute.muted() ? "Muted" : audioOutput(),
                     v -> open(tvSettings("com.android.tv.action.VIEW_SOUND_SETTINGS", "android.settings.SOUND_SETTINGS")));
             g.add("wifi", "Wi-Fi", this::wifiName, v -> open(new Intent(Settings.ACTION_WIFI_SETTINGS)));
             g.add("bluetooth", "Bluetooth", null,

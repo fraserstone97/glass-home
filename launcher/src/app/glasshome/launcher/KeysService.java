@@ -47,6 +47,7 @@ public class KeysService extends AccessibilityService {
         bound = true;
         running = this;
         CastAwake.hold(this);  // from start-up, before Home is first seen
+        SpeakerMute.attach(this);  // the speakers' mute, over any app
     }
 
     @Override
@@ -54,6 +55,7 @@ public class KeysService extends AccessibilityService {
         bound = false;
         running = null;
         stopWatching();
+        SpeakerMute.detach();
         return super.onUnbind(i);
     }
 

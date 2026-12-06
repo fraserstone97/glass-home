@@ -520,6 +520,10 @@ public class MainActivity extends Activity {
         away = false;
         KeysService.ensureOn(this);
         CastAwake.hold(this);
+        SpeakerMute.start(this);
+        SpeakerMute.listen(muteGlyph);
+        SpeakerMute.cover("home", true);
+        muteGlyph.run();
         String ws = prefs.getString("wallpaper", "night");
         if (!ws.equals(wallStyle)) {
             wallStyle = ws;
@@ -656,6 +660,8 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         resumed = false;
+        SpeakerMute.unlisten(muteGlyph);
+        SpeakerMute.cover("home", false);
         handler.removeCallbacks(resumeWork);
         handler.removeCallbacks(heroAdvance);
         handler.removeCallbacks(weatherTick);
@@ -797,6 +803,12 @@ public class MainActivity extends Activity {
         time.setAllCaps(true);
         // Status glyphs left of the time, as tvOS shows them: only while they have something to
         // say (a sleep timer running, no internet), each drawn at its exact size so it stays crisp.
+        muteIcon = new ImageView(this);
+        muteIcon.setScaleType(ImageView.ScaleType.CENTER);
+        muteIcon.setVisibility(View.GONE);
+        muteIcon.setContentDescription("Muted");
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mlp.rightMargin = dp(7);
         timerIcon = new ImageView(this);
         timerIcon.setScaleType(ImageView.ScaleType.CENTER);
         timerIcon.setVisibility(View.GONE);
@@ -816,6 +828,7 @@ public class MainActivity extends Activity {
         timeChip.setBackground(pillGlass(btn / 2f));
         // No text shadow: the pill gives the contrast, and a blurred shadow is cut off at the
         // text's own edges, which showed as a faint dark box around the numbers.
+        timeChip.addView(muteIcon, mlp);
         timeChip.addView(timerIcon, tlp);
         timeChip.addView(netIcon, nlp);
         timeChip.addView(time);
@@ -3457,7 +3470,7 @@ public class MainActivity extends Activity {
      */
     boolean heroRequested;
 
-    ImageView ccButton, netIcon, timerIcon;
+    ImageView ccButton, netIcon, timerIcon, muteIcon;
     /** The clock pill: the time, with any status glyphs before it. */
     LinearLayout timeChip;
     android.net.ConnectivityManager.NetworkCallback netCallback;
@@ -4808,9 +4821,22 @@ public class MainActivity extends Activity {
         statusPadding();
     }
 
+    /**
+     * The speakers muted (SpeakerMute): speaker.slash.fill in the clock pill while Home is in front,
+     * where the corner pill shows it over everything else.
+     */
+    final Runnable muteGlyph = () -> {
+        if (muteIcon == null) return;
+        boolean m = SpeakerMute.muted();
+        if (m && muteIcon.getDrawable() == null) muteIcon.setImageBitmap(Glyphs.get("speaker.slash", dp(15), Color.WHITE));
+        muteIcon.setVisibility(m ? View.VISIBLE : View.GONE);
+        statusPadding();
+    };
+
     /** The time sits evenly in its pill alone, a little nearer the edge after a glyph. */
     void statusPadding() {
-        boolean glyph = timerIcon.getVisibility() == View.VISIBLE || netIcon.getVisibility() == View.VISIBLE;
+        boolean glyph = timerIcon.getVisibility() == View.VISIBLE || netIcon.getVisibility() == View.VISIBLE
+                || muteIcon.getVisibility() == View.VISIBLE;
         timeChip.setPadding(glyph ? dp(13) : dp(15), 0, dp(15), 0);  // no layout pass unless it changes
     }
 

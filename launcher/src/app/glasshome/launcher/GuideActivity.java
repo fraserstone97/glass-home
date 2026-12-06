@@ -153,11 +153,17 @@ public class GuideActivity extends Activity {
     protected void onResume() {
         super.onResume();
         ui.post(tick);
+        SpeakerMute.start(this);
+        SpeakerMute.listen(muteGlyph);
+        SpeakerMute.cover("guide", true);
+        muteGlyph.run();
     }
 
     @Override
     protected void onPause() {
         ui.removeCallbacks(tick);
+        SpeakerMute.unlisten(muteGlyph);
+        SpeakerMute.cover("guide", false);
         super.onPause();
     }
 
@@ -280,11 +286,32 @@ public class GuideActivity extends Activity {
         clock.setTypeface(Ui.font(this, "semibold"));
         Ui.textSize(clock, 13);
         clock.setShadowLayer(u(6), 0, 0, 0x80000000);
+        // The speakers muted: speaker.slash.fill before the time, where the corner pill would cover it.
+        LinearLayout status = new LinearLayout(this);
+        status.setOrientation(LinearLayout.HORIZONTAL);
+        status.setGravity(Gravity.CENTER_VERTICAL);
+        muteIcon = new ImageView(this);
+        muteIcon.setScaleType(ImageView.ScaleType.CENTER);
+        muteIcon.setVisibility(View.GONE);
+        muteIcon.setContentDescription("Muted");
+        LinearLayout.LayoutParams mutel = new LinearLayout.LayoutParams(-2, -2);
+        mutel.rightMargin = u(5);
+        status.addView(muteIcon, mutel);
+        status.addView(clock);
         FrameLayout.LayoutParams cl = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
         cl.rightMargin = u(40);
         cl.topMargin = u(26);
-        root.addView(clock, cl);
+        root.addView(status, cl);
     }
+
+    ImageView muteIcon;
+
+    final Runnable muteGlyph = () -> {
+        if (muteIcon == null) return;
+        boolean m = SpeakerMute.muted();
+        if (m && muteIcon.getDrawable() == null) muteIcon.setImageBitmap(SpeakerMute.shadowed(this, u(12), u(2)));
+        muteIcon.setVisibility(m ? View.VISIBLE : View.GONE);
+    };
 
     TextView label(float size, String weight, int color, int lines) {
         TextView t = new TextView(this);
