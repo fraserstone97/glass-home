@@ -529,6 +529,22 @@ final class Suggestions {
         return String.join(" \u00b7 ", out);
     }
 
+    /** A GET that answers JSON (IMDb's as-you-type suggestions). */
+    static JSONObject fetch(String url) throws Exception {
+        HttpURLConnection con = (HttpURLConnection) new URL(url).openConnection();
+        con.setConnectTimeout(8000);
+        con.setReadTimeout(8000);
+        con.setRequestProperty("Accept", "application/json");
+        con.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android TV)");
+        try {
+            int code = con.getResponseCode();
+            if (code != 200) throw new IllegalStateException("HTTP " + code);
+            return new JSONObject(new String(readAll(con.getInputStream()), StandardCharsets.UTF_8));
+        } finally {
+            con.disconnect();
+        }
+    }
+
     static JSONObject post(String url, String json) throws Exception {
         HttpURLConnection con = (HttpURLConnection) new URL(url).openConnection();
         con.setConnectTimeout(8000);

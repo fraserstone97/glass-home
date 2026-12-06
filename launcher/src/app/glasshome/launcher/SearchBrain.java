@@ -587,7 +587,8 @@ final class SearchBrain {
                 return titleShelves(whole, named, null, null, null, early, null, false, stale);
             }
         }
-        boolean clear = bm >= 85;
+        // Clear only once its words are typed in full: "pu" or "slow h" may yet be something else.
+        boolean clear = bm >= 85 && !partly(q.text, best.title);
         // Titles related to a clear match are asked for now, beside the people lookup, not after it.
         Future<List<Result>> related = clear ? POOL.submit(() -> similar(best, stale)) : null;
         // A title by exactly that name goes up now, without waiting to see whether it's someone's
@@ -644,7 +645,7 @@ final class SearchBrain {
         List<Shelf> out = new ArrayList<>();
         List<Result> all = new ArrayList<>(top);
         Result best = top.isEmpty() ? null : top.get(0);
-        if (best != null && matchScore(q.text, best.title) >= 85) {
+        if (best != null && matchScore(q.text, best.title) >= 85 && !partly(q.text, best.title)) {
             if (early != null && !sent) early.accept(copy(Collections.singletonList(new Shelf("Top Results", top))));
             List<Result> more;
             try {
@@ -983,6 +984,9 @@ final class SearchBrain {
 
     /** A title search, ranked for a UK viewer. */
     List<Result> titles(Query q, BooleanSupplier stale) throws Exception {
+        // A word only a letter or two in: the titles starting with it are asked for beside the search.
+        Future<List<Result>> starting = typingShort(q.text) && !q.person && !q.worded
+                ? POOL.submit(() -> completions(q, stale)) : null;
         JSONObject filter = new JSONObject().put("searchQuery", q.text);
         if (q.type != null) filter.put("objectTypes", new JSONArray().put(q.type.equals("tv") ? "SHOW" : "MOVIE"));
         if (q.service != null) filter.put("packages", packages(q.service));
@@ -1038,7 +1042,61 @@ final class SearchBrain {
                 }
             }
         }
+        if (starting != null) {
+            try {
+                for (Result r : starting.get(8, TimeUnit.SECONDS)) merge(found, r);
+            } catch (Exception ignored) {
+                // JustWatch's whole-word matches alone, then
+            }
+        }
         return rank(q, found, recent);
+    }
+
+    /**
+     * Titles that start with what's typed while its last word is a letter or two ("pu"), which
+     * JustWatch can't find: IMDb's as-you-type suggestions (Pulp Fiction, Puss in Boots), each then
+     * looked up on JustWatch by its full name, for where it's on. Its people are left out.
+     */
+    List<Result> completions(Query q, BooleanSupplier stale) throws Exception {
+        String typed = q.text.trim().toLowerCase(Locale.UK);
+        JSONArray d = Suggestions.fetch("https://v3.sg.media-imdb.com/suggestion/x/"
+                + enc(typed).replace("+", "%20") + ".json?includeVideos=0").optJSONArray("d");
+        List<Future<Result>> looks = new ArrayList<>();
+        for (int i = 0; d != null && i < d.length() && looks.size() < 6 && !stale.getAsBoolean(); i++) {
+            JSONObject s = d.getJSONObject(i);
+            String name = s.optString("l"), kind = s.optString("qid");
+            if (!s.optString("id").startsWith("tt") || name.isEmpty()) continue;
+            boolean tv = kind.equals("tvSeries") || kind.equals("tvMiniSeries");
+            if (!tv && !kind.equals("movie") && !kind.equals("tvMovie")) continue;
+            if (q.type != null && !q.type.equals(tv ? "tv" : "movie")) continue;
+            int year = s.optInt("y", 0);
+            looks.add(POOL.submit(() -> named(name, year, tv, q.service, stale)));
+        }
+        List<Result> out = new ArrayList<>();
+        for (Future<Result> f : looks) {
+            try {
+                Result r = f.get(8, TimeUnit.SECONDS);
+                if (r != null) out.add(r);
+            } catch (Exception ignored) {
+                // that one not found in time
+            }
+        }
+        return out;
+    }
+
+    /** The title by exactly that name (and year, within one) on JustWatch, or null. */
+    Result named(String name, int year, boolean tv, Suggestions.Provider service, BooleanSupplier stale) throws Exception {
+        if (stale.getAsBoolean()) return null;
+        JSONObject filter = new JSONObject().put("searchQuery", name)
+                .put("objectTypes", new JSONArray().put(tv ? "SHOW" : "MOVIE"));
+        if (service != null) filter.put("packages", packages(service));
+        JSONArray edges = popular(filter, 10, "POPULAR");
+        for (int i = 0; i < edges.length(); i++) {
+            Result r = parse(edges.getJSONObject(i).getJSONObject("node"), mine());
+            int ry = Suggestions.parseInt(r.year == null ? "" : r.year);
+            if (matchScore(name, r.title) >= 100 && (year == 0 || ry == 0 || Math.abs(ry - year) <= 1)) return r;
+        }
+        return null;
     }
 
     /**
@@ -1073,12 +1131,16 @@ final class SearchBrain {
     static List<Result> rank(Query q, List<Result> found, Set<String> recent) {
         List<Result> kept = new ArrayList<>();
         Map<Result, Double> score = new HashMap<>(), match = new HashMap<>();
+        // A letter or two typed: only what starts with them, not JustWatch's whole-word and
+        // other-name finds (The Last Emperor for "pu", M*A*S*H for "s").
+        boolean starts = typingShort(q.text);
         for (int i = 0; i < found.size(); i++) {
             Result r = found.get(i);
             double m = matchScore(q.text, r.title);
             // The year was part of the name: Blade Runner 2049, 2001: A Space Odyssey.
             boolean named = q.year > 0 && q.titleYear != null && r.title.contains(String.valueOf(q.year));
             if (named) m = Math.max(m, matchScore(q.titleYear, r.title));
+            if (starts && m < 85) continue;
             boolean exact = m >= 100, all = m >= 60;
             boolean west = western(r), mine = !r.offers.isEmpty(), here = mine || r.rentBuy;
             // Not what UK viewers mean by this search, unless it's that title and watched here.
@@ -1706,12 +1768,42 @@ final class SearchBrain {
 
     /**
      * The same word, allowing for a typo ("bridgerten"): 2. The start of it, as the last word being
-     * typed ("neighbo"): 1, which can't make an exact title (Dune isn't The Dunes). Otherwise 0.
+     * typed ("neighbo", and "pu" for Pulp Fiction from the first letter on): 1, which can't make an
+     * exact title (Dune isn't The Dunes). Otherwise 0.
      */
     static int sameWord(String a, String b, boolean last) {
         if (a.equals(b)) return 2;
         if (a.length() >= 5 && b.length() >= 5 && edits(a, b) <= (Math.min(a.length(), b.length()) >= 8 ? 2 : 1)) return 2;
-        return last && a.length() >= 3 && b.startsWith(a) ? 1 : 0;
+        return last && b.startsWith(a) ? 1 : 0;
+    }
+
+    /**
+     * The word being typed is only one or two letters ("pu", "the o"). JustWatch matches so few
+     * letters only as a whole word (Pu-239, and The Last Emperor for Pu Yi), not as the start of one,
+     * so such a search is helped out (completions) and keeps only titles that start that way.
+     */
+    static boolean typingShort(String text) {
+        String[] w = norm(text).split(" ");
+        return w[w.length - 1].length() < 3;
+    }
+
+    /**
+     * The title matches only because the word being typed starts one of its words ("pu" for Pulp
+     * Fiction, "slow h" for Slow Horses): what's meant isn't clear yet, so nothing related to it is
+     * shown. Typed in full ("dune" for Dune: Part Two), it is.
+     */
+    static boolean partly(String q, String title) {
+        if (matchScore(q, title) >= 100) return false;
+        List<String> qw = keyWords(q);
+        if (qw.isEmpty()) return false;
+        String last = qw.get(qw.size() - 1);
+        for (String t : keyWords(title)) if (sameWord(last, t, false) == 2) return false;
+        return true;
+    }
+
+    /** How well a title has to match what's typed to be shown: starting with it while it's short. */
+    static double enough(String text) {
+        return typingShort(text) ? 85 : 60;
     }
 
     /** Letters added, dropped or changed between two words; two neighbours swapped ("thigns") is one slip. */
@@ -1737,7 +1829,8 @@ final class SearchBrain {
     /**
      * How well a title matches what was asked for, by its words rather than its letters: 100 when
      * they're the same title (spelling and small words aside), 85 when every word asked for starts
-     * the title in order, 65 when every word is somewhere in it, and less the fewer words it shares.
+     * the title in order, 65 when every word is somewhere in it (or the one being typed starts a word
+     * out of order: "punch d" isn't Donkey Punch), and less the fewer words it shares.
      * Spoken words count as one: "spider man" is "Spider-Man", "two" is "2".
      */
     static double matchScore(String q, String title) {
@@ -1772,7 +1865,7 @@ final class SearchBrain {
         }
         double qCov = hit / (double) qw.size();
         if (qCov < 1) return tj.startsWith(qj) && qj.length() >= 4 ? 85 : 40 * qCov;
-        if (hit == tw.size()) return begun ? 85 : 100;
+        if (hit == tw.size()) return begun ? (inOrder ? 85 : 65) : 100;
         return inOrder ? 85 : 65;
     }
 

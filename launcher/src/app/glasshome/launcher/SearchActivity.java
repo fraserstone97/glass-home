@@ -2025,8 +2025,9 @@ public class SearchActivity extends Activity {
         }
         List<Result> apps = matchApps(key);
         if (!apps.isEmpty()) {
-            // "netflix", "bbc": the app is what's wanted; otherwise apps come last.
-            boolean exact = !tile && SearchBrain.matchScore(key, apps.get(0).title) >= 85;
+            // "netflix", "bbc": the app is what's wanted; otherwise apps come last. A letter or two
+            // ("p") could start anything, so the apps wait at the end.
+            boolean exact = !tile && !SearchBrain.typingShort(key) && SearchBrain.matchScore(key, apps.get(0).title) >= 85;
             shelves.add(exact ? 0 : shelves.size(), new SearchBrain.Shelf("Apps", apps));
         }
         return shelves;
@@ -2055,7 +2056,7 @@ public class SearchActivity extends Activity {
         if (mine.isEmpty()) return front;
         List<Result> rest = shelves.isEmpty() ? new ArrayList<>() : shelves.get(0).items;
         for (String[] m : mine) {
-            if (SearchBrain.matchScore(q, m[1]) < 60) continue;
+            if (SearchBrain.matchScore(q, m[1]) < SearchBrain.enough(q)) continue;
             int y = Suggestions.parseInt(m[2]);
             if (year > 0 && y > 0 && Math.abs(y - year) > 1) continue;  // "dune 2021": not Part Two
             Result same = null;
