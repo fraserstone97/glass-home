@@ -13,7 +13,8 @@ import android.view.accessibility.AccessibilityNodeInfo;
 /**
  * Remote buttons that only the stock Google TV home answered (its GlobalKeyListener receiver), so
  * they do nothing once it is disabled: the app buttons open their apps again, and the Quick
- * Settings button opens Control Centre. The mic button opens Search, listening while it's held,
+ * Settings button opens Control Centre. The mic button opens Search, listening while it's held
+ * (Glassfin's own Search while Glassfin is in front with nothing playing: GlassfinMic),
  * and Home pressed twice opens the App Switcher. Every other key passes straight through untouched.
  * Turned on over ADB (enabled_accessibility_services). It reads the screen only for a few seconds
  * after the Guide opens a BBC channel live, and only iPlayer's (pickIPlayerProfile).
@@ -90,8 +91,8 @@ public class KeysService extends AccessibilityService {
             }
             if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
                 SearchActivity.pressedAt = android.os.SystemClock.uptimeMillis();
-                startActivity(new Intent(this, SearchActivity.class).setAction(Intent.ACTION_VOICE_COMMAND)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
+                // Once the key is answered: what's in front is read without holding the remote up.
+                ui.post(this::mic);
             } else if (e.getAction() == KeyEvent.ACTION_UP && e.getEventTime() - e.getDownTime() > 450) {
                 // A real hold being let go. Some remotes report "up" straight after "down" however
                 // long the button is held; that's treated as a tap, and listening ends when you stop talking.
@@ -104,6 +105,14 @@ public class KeysService extends AccessibilityService {
         if (target == null) return false;
         if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) open(target);
         return true;
+    }
+
+    /** The mic button: Glassfin's own Search when it's in front with nothing playing, else Home's. */
+    void mic() {
+        if (GlassfinMic.handOver(this, false)) return;
+        startActivity(new Intent(this, SearchActivity.class).setAction(Intent.ACTION_VOICE_COMMAND)
+                .putExtra(GlassfinMic.EXTRA_ASKED, true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
     }
 
     /** How soon a second Home press has to follow the first to count as pressing it twice. */

@@ -270,6 +270,11 @@ public class SearchActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        if (b == null && toGlassfin(getIntent())) {
+            finish();  // before anything is shown
+            overridePendingTransition(0, 0);
+            return;
+        }
         ClipAudit.watch(this);  // a development check, off unless asked for over adb
         createdAt = SystemClock.uptimeMillis();
         overHome = MainActivity.onScreen;
@@ -633,6 +638,8 @@ public class SearchActivity extends Activity {
     @Override
     protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
+        // Out of sight behind Glassfin (not open in front: there the mic is for this Search).
+        if (stopped && toGlassfin(i)) return;  // Glassfin's own Search goes on top; this one stays as it was
         setIntent(i);
         live = new WeakReference<>(this);
         if (i.hasExtra(EXTRA_TILE)) {  // its card again (the mic button over it keeps the card it came from)
@@ -719,6 +726,14 @@ public class SearchActivity extends Activity {
     static boolean isVoiceIntent(Intent i) {
         String a = i == null ? null : i.getAction();
         return a != null && !a.equals(Intent.ACTION_MAIN) && !a.equals(Intent.ACTION_SEARCH);
+    }
+
+    /**
+     * Opened to listen (the mic, the TV's assistant) over Glassfin with nothing playing, by
+     * anything but KeysService, which asks first: Glassfin's own Search has opened instead.
+     */
+    boolean toGlassfin(Intent i) {
+        return isVoiceIntent(i) && !i.getBooleanExtra(GlassfinMic.EXTRA_ASKED, false) && GlassfinMic.handOver(this, true);
     }
 
     @Override
