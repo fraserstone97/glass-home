@@ -122,7 +122,11 @@ final class AppSwitcher {
         Drawable was = card.getDrawable();
         TransitionDrawable t = new TransitionDrawable(new Drawable[]{
                 was != null ? was : new ColorDrawable(Color.TRANSPARENT), new BitmapDrawable(home.getResources(), b)});
-        t.setCrossFadeEnabled(false);  // the new picture over the old, so the card never thins out midway
+        // The front card: the new picture over the old, so it never thins out midway. A card beside
+        // it is dimmed by its cell's alpha laid on each picture in turn, so the old would show
+        // through the new, brightening the card, and then drop away at once when the card goes
+        // back to the one picture; there the old fades out as the new comes in.
+        t.setCrossFadeEnabled(i != sel);
         card.setImageDrawable(t);
         t.startTransition(120);
         // Back to the one picture once it's in, so the card isn't drawn twice over as it moves.
