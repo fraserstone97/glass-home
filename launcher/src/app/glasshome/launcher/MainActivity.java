@@ -476,6 +476,7 @@ public class MainActivity extends Activity {
         super.onStop();
         onScreen = false;
         away = true;
+        refreshOwed = true;  // out of sight: the next return refreshes in full, even one through Control Centre
         if (switcher != null) switcher.dismissNow();
         // Leaving Home (an app's button on the remote, the screen saver, sleep) ends move mode and
         // closes a context menu, as tvOS does: nothing is still wiggling when you come back, and
@@ -513,6 +514,12 @@ public class MainActivity extends Activity {
     /** Control Centre is (or was just) open over Home, which stayed on screen behind it. */
     boolean underPanel;
 
+    /**
+     * Home's full refresh (resumeWork) is due: from start-up, or since Home was last out of sight,
+     * until it has run. A close of Control Centre over Home then refreshes in full too.
+     */
+    boolean refreshOwed = true;
+
     @Override
     protected void onResume() {
         super.onResume();
@@ -538,13 +545,17 @@ public class MainActivity extends Activity {
         // Back from an app: Android animates the app's window away over Home first, and any work
         // Home does meanwhile costs that animation frames. So the refresh waits until it's done.
         if (appOpened) {
+            refreshOwed = true;
             handler.removeCallbacks(returnRun);
             handler.postDelayed(returnRun, 700);  // in case the callback never comes
         } else if (underPanel) {
-            // Back from Control Centre, which only covered a corner of Home: the refresh waits for
+            // Back from Control Centre, which only covered a corner of Home: what it does waits for
             // the clock's fade back in (statusRow; it ends ~400 ms after this) rather than cutting it.
-            handler.postDelayed(resumeWork, 500);
+            // Home never left the screen, so only what stopped while the panel was open starts
+            // again (panelReturn), unless a full refresh was still to come when it opened.
+            handler.postDelayed(refreshOwed ? resumeWork : panelReturn, 500);
         } else {
+            refreshOwed = true;
             handler.post(resumeWork);
         }
         underPanel = false;
@@ -584,9 +595,19 @@ public class MainActivity extends Activity {
     /** Settings to open as soon as Home is in front again (asked for in Control Centre). */
     static boolean settingsNext;
 
+    /** A library title was opened from the shelf (openHeroItem), and Home hasn't been back since. */
+    boolean libraryOpened;
+
+    /** Home is back from your library's app: the next library check is libraryAfterHandOff's. */
+    boolean libraryBack;
+
     final Runnable returnRun = () -> {
         if (!appOpened) return;
         appOpened = false;
+        // Back from your library's app: its card, or a library title opened from the shelf.
+        int slash = openedKey == null ? -1 : openedKey.indexOf('/');
+        libraryBack = libraryOpened || (slash > 0 && Jellyfin.isPlayer(openedKey.substring(0, slash)));
+        libraryOpened = false;
         handler.postDelayed(this.resumeWork, 80);
     };
 
@@ -608,6 +629,8 @@ public class MainActivity extends Activity {
             handler.postDelayed(this.resumeWork, 500);
             return;
         }
+        refreshOwed = false;
+        netCameBack = false;  // all of it refreshed here
         // The network as it is now. Just after a wake it is usually still coming back: what needs
         // the internet waits for it, and updateNet refreshes everything the moment it's back.
         readNet();
@@ -631,11 +654,51 @@ public class MainActivity extends Activity {
         // checked shortly after Home returns, then every ten minutes while it's in front.
         firstLibraryTick = true;
         handler.removeCallbacks(this.jellyfinTick);
-        handler.postDelayed(this.jellyfinTick, 1500);
+        handler.postDelayed(this.jellyfinTick, LIBRARY_FIRST_MS);
     };
 
     /** The next weather and library checks are the first since Home came back. */
     boolean firstTick, firstLibraryTick;
+
+    /** How often the weather and library ticks run while Home is in front, and the library's first check after a return. */
+    static final long WEATHER_TICK_MS = 60_000L, LIBRARY_TICK_MS = 10 * 60_000L, LIBRARY_FIRST_MS = 1500;
+
+    /** When the weather and library ticks last ran (uptime), so their beat carries on past Control Centre. */
+    long weatherTickAt, libraryTickAt;
+
+    /** The network came back while Control Centre covered Home: caught up on when it closes. */
+    boolean netCameBack;
+
+    /**
+     * Back from Control Centre over Home, which stayed on screen behind it: nothing Home shows went
+     * out of date, so none of resumeWork's refresh (the saved shelf read again, the library fetched
+     * 1.5 s later, just as you start moving about again). Only what stopped while the panel was
+     * open starts again: the carousel's next slide and the idle timer, the sleep timer's glyph
+     * (the panel sets it) and the weather as saved, and the minute and library ticks on their usual
+     * beat. Apps changed meanwhile are rescanned, and a network that came back is caught up on.
+     */
+    final Runnable panelReturn = () -> {
+        if (!resumed) return;
+        if (!shelfView.hasFocus()) scheduleAdvance();
+        resetIdle();
+        timerGlyph();
+        updateWeather();
+        if (this.appsDirty) reload();
+        else applyPendingScan();
+        if (netCameBack) {
+            netCameBack = false;
+            netBack();
+        }
+        long now = SystemClock.uptimeMillis();
+        handler.removeCallbacks(this.weatherTick);
+        handler.postDelayed(this.weatherTick, Math.max(0, weatherTickAt + WEATHER_TICK_MS - now));
+        // Never sooner than a return's first check: one due meanwhile stays clear of the panel's close.
+        // A return's first check that the panel cut off (opened within moments of coming back)
+        // still runs that soon, rather than waiting out the beat from before Home was left.
+        handler.removeCallbacks(this.jellyfinTick);
+        handler.postDelayed(this.jellyfinTick, firstLibraryTick ? LIBRARY_FIRST_MS
+                : Math.max(LIBRARY_FIRST_MS, libraryTickAt + LIBRARY_TICK_MS - now));
+    };
 
     /**
      * Whether to reach for the internet now. Straight after a return or a wake (fresh) only a
@@ -649,10 +712,17 @@ public class MainActivity extends Activity {
 
     final Runnable jellyfinTick = new Runnable() {
         @Override public void run() {
-            boolean fresh = firstLibraryTick;
+            libraryTickAt = SystemClock.uptimeMillis();
+            handler.postDelayed(this, LIBRARY_TICK_MS);
+            // Nothing in full screen, which shows the mix, never your library's shelf: the shelf
+            // (and the whole library list fetched with it) waits for the dock. The beat goes on.
+            if (idle) return;
+            boolean fresh = firstLibraryTick, handOff = libraryBack;
             firstLibraryTick = false;
-            if (online(fresh) && Jellyfin.connected(MainActivity.this)) jellyfinShelf();
-            handler.postDelayed(this, 10 * 60_000L);
+            libraryBack = false;
+            if (!online(fresh) || !Jellyfin.connected(MainActivity.this)) return;
+            if (handOff) libraryAfterHandOff();
+            else jellyfinShelf();
         }
     };
 
@@ -664,6 +734,7 @@ public class MainActivity extends Activity {
         SpeakerMute.cover("home", false);
         handler.removeCallbacks(resumeWork);
         handler.removeCallbacks(heroAdvance);
+        handler.removeCallbacks(panelReturn);
         handler.removeCallbacks(weatherTick);
         handler.removeCallbacks(jellyfinTick);
         handler.removeCallbacks(idleRunnable);
@@ -721,8 +792,8 @@ public class MainActivity extends Activity {
         scroll.setClipChildren(false);
         scroll.setFillViewport(true);
         scroll.setOnScrollChangeListener((v, x, y, ox, oy) -> {
-            if (!statusFocused()) clockBox.setAlpha(clockAlpha());
-            if (weatherCard != null && !weatherCard.isFocused()) weatherCard.setAlpha(weatherAlpha());
+            if (!statusFocused()) scrollFade(clockBox, clockAlpha());
+            if (weatherCard != null && !weatherCard.isFocused()) scrollFade(weatherCard, weatherAlpha());
             if (dockRow != null) dockRow.invalidate();
         });
 
@@ -745,7 +816,11 @@ public class MainActivity extends Activity {
         shelfTitle = text(46, Ui.font(this, "display"), 1f);
         shelfTitle.setSingleLine(true);
         shelfTitle.setEllipsize(TextUtils.TruncateAt.END);
-        shelfHint = text(15, Ui.font(this, "regular"), 0.6f);
+        shelfHint = text(15, Ui.font(this, "regular"), 1f);
+        // 60% white in the colour, not the view's alpha (see swipeHint), its shadow as light as
+        // that alpha made it.
+        shelfHint.setTextColor(0x99FFFFFF);
+        shelfHint.setShadowLayer(10, 0, 2, 0x5C000000);
         titleBox.addView(shelfTitle);
         titleBox.addView(shelfHint);
         shelf.addView(titleBox, new FrameLayout.LayoutParams(
@@ -1305,6 +1380,14 @@ public class MainActivity extends Activity {
         @Override protected void onDetachedFromWindow() {
             super.onDetachedFromWindow();
             marquee(false);  // a rebuilt grid: nothing keeps running for a card that's gone
+        }
+
+        /**
+         * One line of text (or two copies a gap apart): its fades multiply into the text and its
+         * shadow as drawn, rather than through an off-screen layer every frame of the fade.
+         */
+        @Override public boolean hasOverlappingRendering() {
+            return false;
         }
 
         /** The scrolling name fades in at the left as it sets off and out as it comes round (0.3 s each). */
@@ -2402,7 +2485,12 @@ public class MainActivity extends Activity {
                 }
             }
             c.drawRoundRect(box, r, r, fill);
+            // The top glow fades out halfway down (onBoundsChange): drawn over the top half only,
+            // rather than filling the whole surface again with nothing below the middle.
+            int saved = c.save();
+            c.clipRect(box.left, box.top, box.right, box.centerY());
             c.drawRoundRect(box, r, r, glow);
+            c.restoreToCount(saved);
             float in = rim.getStrokeWidth() / 2f;
             c.drawRoundRect(box.left + in, box.top + in, box.right - in, box.bottom - in, r - in, r - in, rim);
         }
@@ -2469,7 +2557,13 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         mlp.topMargin = dp(10);
         heroInfo.addView(heroMeta, mlp);
-        heroOverview = text(12.5f, Ui.font(this, "regular"), 0.8f);
+        heroOverview = text(12.5f, Ui.font(this, "regular"), 1f);
+        // 85% white in its colour (its shadow as light as that alpha made it), resting at full view
+        // alpha: its fades then multiply into the text and shadow as drawn, with no off-screen
+        // layer, while the info block slides (see swipeHint).
+        heroOverview.setTextColor(0xD9FFFFFF);
+        heroOverview.setShadowLayer(10, 0, 2, 0x82000000);
+        heroOverview.forceHasOverlappingRendering(false);
         // Always two lines tall, shown or not: coming and going (GONE) it changed the block's
         // height, and the title above jumped by it as the carousel took focus or let it go.
         heroOverview.setLines(2);
@@ -2685,6 +2779,9 @@ public class MainActivity extends Activity {
         ccButton.requestFocus();
     }
 
+    /** The saved mix's file date when loadHero last read it well (on io only); 0 for none. */
+    long mixStamp;
+
     /**
      * Loads cached suggestions at once and, when they're stale or reconfigured and the internet is
      * there (online), refreshes them in the background.
@@ -2704,16 +2801,24 @@ public class MainActivity extends Activity {
         heroVersion = v;
         io.execute(() -> {
             Suggestions.byService(this);  // read here, so settling on a dock app never waits on the disk
-            List<Suggestions.Item> base = Suggestions.cached(this, true);
-            if (base != null && (reconfigured || heroItems.isEmpty())) {
+            // The saved mix is read and parsed again only when it's wanted (the shelf reconfigured,
+            // or nothing up yet) or the file has changed since the last read: most returns and the
+            // five-minute ticks find the same file, whose titles are already on screen.
+            long stamp = Suggestions.cacheFile(this).lastModified();  // 0 when there's none
+            boolean wanted = reconfigured || heroItems.isEmpty();
+            boolean read = wanted || stamp == 0 || stamp != mixStamp;
+            List<Suggestions.Item> base = read ? Suggestions.cached(this, true) : null;
+            if (read) mixStamp = base != null ? stamp : 0;
+            if (base != null && wanted) {
                 handler.post(() -> setHeroBase(base));
             }
             // Nothing saved yet, or out of date: fetched on the refresh's own lane. It's many
             // requests and picture checks, and here it held up every carousel picture meanwhile.
             // What's showing is never cleared for a list that couldn't be read this time, so the
             // carousel can't go blank. Out of date is told from the file's age, not a second read.
-            boolean stale = base == null || System.currentTimeMillis()
-                    - Suggestions.cacheFile(this).lastModified() > Suggestions.MAX_AGE_MS;
+            // (Not read this time: the same file as last time, which read well.)
+            boolean saved = !read || base != null;
+            boolean stale = !saved || System.currentTimeMillis() - stamp > Suggestions.MAX_AGE_MS;
             if (online && !fetching && stale) {
                 fetching = true;
                 net.execute(() -> {
@@ -2814,28 +2919,115 @@ public class MainActivity extends Activity {
     /** Wholphin's shelf: your Jellyfin server's titles, saved copy at once, refreshed when stale. */
     List<Suggestions.Item> jellyfinShelf() {
         List<Suggestions.Item> l = Jellyfin.cached(this);
-        if (Jellyfin.connected(this) && Jellyfin.stale(this) && !jellyfinLoading) {
-            jellyfinLoading = true;
-            // Jellyfin's own lane: the carousel's artwork never queues behind a server that
-            // doesn't answer (its connect timeout, then a search for it).
-            Jellyfin.BACKGROUND.execute(() -> {
-                List<Suggestions.Item> fresh = Jellyfin.refresh(this);
-                Jellyfin.cached(this);  // the new shelf read here, not when Wholphin is next focused
-                handler.post(() -> {
-                    jellyfinLoading = false;
-                    // A new draw isn't put over the shelf on screen (it dissolved to other titles a
-                    // moment after Wholphin was settled on, or while you browsed it): it's saved,
-                    // and shown next time. Only a first one, with nothing saved before, shows now.
-                    if (fresh != null && fresh.size() > 1 && shelfPkg == null) {
-                        handler.post(shelfUpdate);  // first fetch: show it if Wholphin is in focus
-                    }
-                });
-            });
-        }
+        // Just back from your library's app, its own check refreshes (libraryAfterHandOff), clear
+        // of the return: not as well, a moment after it, from settling back on its card.
+        if (Jellyfin.connected(this) && Jellyfin.stale(this) && !libraryBack) libraryRefresh(false);
         return l;
     }
 
     boolean jellyfinLoading;
+
+    /** How old your library's shelf or list may be when Home comes back from your library's app. */
+    static final long HAND_OFF_FRESH_MS = 60_000L;
+
+    /**
+     * Back from your library's app (its card, or one of its titles from the shelf), at the first
+     * library check after the return: the shelf and the list of what's yours are fetched again if
+     * either is over a minute old, as a title moved or added again on the server gets a new id
+     * there. Then your titles on the carousel that the library no longer has are taken off
+     * (dropGone), so OK can't send your library's app to a title it won't find.
+     */
+    void libraryAfterHandOff() {
+        long now = System.currentTimeMillis();
+        if (now - Jellyfin.file(this).lastModified() > HAND_OFF_FRESH_MS
+                || now - Jellyfin.indexFile(this).lastModified() > HAND_OFF_FRESH_MS) {
+            libraryRefresh(true);
+        }
+    }
+
+    /**
+     * Your library's shelf fetched again: a new draw, saved and shown next time (with the list of
+     * what's yours once that's three minutes old). After a hand-off (libraryAfterHandOff) the list
+     * is fetched once it's a minute old, and the carousel's titles it no longer has are taken off.
+     */
+    void libraryRefresh(boolean handOff) {
+        if (jellyfinLoading) return;
+        jellyfinLoading = true;
+        // Jellyfin's own lane: the carousel's artwork never queues behind a server that
+        // doesn't answer (its connect timeout, then a search for it).
+        Jellyfin.BACKGROUND.execute(() -> {
+            List<Suggestions.Item> fresh = Jellyfin.refresh(this);
+            Set<String> mine = null;
+            if (handOff && fresh != null) {
+                // The list as well, unless it was asked for in the last minute.
+                File index = Jellyfin.indexFile(this);
+                long at = System.currentTimeMillis();
+                if (at - index.lastModified() > HAND_OFF_FRESH_MS && at - Jellyfin.indexTried > 60_000L) {
+                    Jellyfin.fetchIndex(this);
+                }
+                // What's yours as of now. Nothing's taken off when the list couldn't be had just
+                // now: an older one doesn't know the titles added since.
+                if (System.currentTimeMillis() - index.lastModified() <= HAND_OFF_FRESH_MS) {
+                    mine = new HashSet<>();
+                    for (String[] m : Jellyfin.owned(this)) mine.add(m[0]);
+                }
+            }
+            Jellyfin.cached(this);  // the new shelf read here, not when Wholphin is next focused
+            Set<String> owned = mine;
+            handler.post(() -> {
+                jellyfinLoading = false;
+                if (owned != null && !owned.isEmpty()) dropGone(owned);
+                // A new draw isn't put over the shelf on screen (it dissolved to other titles a
+                // moment after Wholphin was settled on, or while you browsed it): it's saved,
+                // and shown next time. Only a first one, with nothing saved before, shows now.
+                if (fresh != null && fresh.size() > 1 && shelfPkg == null) {
+                    handler.post(shelfUpdate);  // first fetch: show it if Wholphin is in focus
+                }
+            });
+        });
+    }
+
+    /**
+     * Your library's titles on the carousel that it no longer has (moved or removed on the server
+     * since the shelf was drawn) are taken off. The others stay as they are, not drawn again; the
+     * one on screen stays unless it's gone, when the carousel moves on to the next one left. Too
+     * few left for a shelf of their own, it's the mix, as for an app with too few titles (shelfFor).
+     */
+    void dropGone(Set<String> owned) {
+        if (!resumed || heroItems.isEmpty()) return;
+        List<Suggestions.Item> kept = new ArrayList<>();
+        for (Suggestions.Item it : heroItems) {
+            if (!Jellyfin.isLibraryLink(it.link) || owned.contains(Jellyfin.itemId(it.link))) kept.add(it);
+        }
+        int n = heroItems.size();
+        if (kept.size() == n) return;
+        if (kept.size() < 2) {
+            if (shelfPkg != null && !heroAll.isEmpty()) {
+                shelfPkg = null;
+                kept = mix();
+            }
+            heroDissolve = true;
+            setHeroItems(kept);
+            heroDissolve = false;
+            return;
+        }
+        // The title on screen if it's kept, else the next one left after it.
+        int at = Math.min(heroIndex, n - 1), next = 0;
+        for (int i = 0; i < n; i++) {
+            int k = kept.indexOf(heroItems.get((at + i) % n));
+            if (k >= 0) {
+                next = k;
+                break;
+            }
+        }
+        boolean moved = kept.get(next) != heroItems.get(at);
+        heroItems = kept;
+        heroIndex = next;
+        dotPagesFor(kept, next);  // fewer pages: the row is put up afresh on this one
+        if (!moved) return;
+        showHero(next, heroShown ? 1 : 0);
+        if (!shelfView.hasFocus()) scheduleAdvance();
+    }
 
     /** setHeroItems is switching between shelves: dissolve, no slide. */
     boolean heroDissolve;
@@ -2851,24 +3043,7 @@ public class MainActivity extends Activity {
         for (int i = 0; curTitle != null && i < items.size(); i++) if (items.get(i).title.equals(curTitle)) keep = i;
         heroIndex = keep;
         shelfView.setFocusable(!items.isEmpty());
-        int dots = items.size() > 1 ? items.size() : 0;
-        if (dots != dotPages) {
-            // A different number of pages (another app's shelf): the old row fades out and the new
-            // one fades in, instead of the dots jumping as the row re-centres. Hidden (docked, where
-            // most shelf changes happen) it's simply swapped. The count is read when the fade ends,
-            // so a shelf switched away from and back meanwhile still gets its own.
-            dotPages = dots;
-            dotRow.animate().cancel();
-            if (dotRow.pages() == 0 || heroDots.getAlpha() == 0f) {
-                dotRow.setPages(dots, keep);
-                dotRow.setAlpha(1f);
-            } else {
-                dotRow.animate().alpha(0f).setStartDelay(0).setDuration(140).setInterpolator(EASE).withEndAction(() -> {
-                    dotRow.setPages(dotPages, heroIndex);
-                    dotRow.animate().alpha(1f).setDuration(260).setInterpolator(EASE).start();
-                }).start();
-            }
-        }
+        dotPagesFor(items, keep);
         if (items.isEmpty()) {
             noShelf();
             if (!idle) heroChrome(0, 200);
@@ -2913,6 +3088,27 @@ public class MainActivity extends Activity {
                 Suggestions.logoFor(this, it);
             }
         });
+    }
+
+    /** The page dots for a shelf of these titles, on page keep (none for fewer than two). */
+    void dotPagesFor(List<Suggestions.Item> items, int keep) {
+        int dots = items.size() > 1 ? items.size() : 0;
+        if (dots == dotPages) return;
+        // A different number of pages (another app's shelf): the old row fades out and the new
+        // one fades in, instead of the dots jumping as the row re-centres. Hidden (docked, where
+        // most shelf changes happen) it's simply swapped. The count is read when the fade ends,
+        // so a shelf switched away from and back meanwhile still gets its own.
+        dotPages = dots;
+        dotRow.animate().cancel();
+        if (dotRow.pages() == 0 || heroDots.getAlpha() == 0f) {
+            dotRow.setPages(dots, keep);
+            dotRow.setAlpha(1f);
+        } else {
+            dotRow.animate().alpha(0f).setStartDelay(0).setDuration(140).setInterpolator(EASE).withEndAction(() -> {
+                dotRow.setPages(dotPages, heroIndex);
+                dotRow.animate().alpha(1f).setDuration(260).setInterpolator(EASE).start();
+            }).start();
+        }
     }
 
     /**
@@ -3037,8 +3233,14 @@ public class MainActivity extends Activity {
         glassAnim = ValueAnimator.ofFloat(0f, 1f);
         glassAnim.setDuration(ms);
         glassAnim.setInterpolator(curve);
+        int[] step = {0};  // glassMixed starts as the first step (from)
         glassAnim.addUpdateListener(a -> {
-            int k = Math.round((float) a.getAnimatedValue() * 256), j = 256 - k;
+            // In sixteen steps, about one every other frame: a finer blend can't be seen on blurred
+            // glass, and each step redraws the dock's glass layer and every pill. A frame that
+            // lands on the step already shown changes nothing and redraws nothing.
+            int k = Math.round((float) a.getAnimatedValue() * 16) * 16, j = 256 - k;
+            if (k == step[0]) return;
+            step[0] = k;
             for (int i = 0; i < n; i++) {
                 int p = glassFrom[i], q = glassTarget[i];
                 glassOut[i] = 0xFF000000 | (((p >> 16 & 0xFF) * j + (q >> 16 & 0xFF) * k) >> 8) << 16
@@ -3214,6 +3416,10 @@ public class MainActivity extends Activity {
         heroIndex = index;
         Suggestions.Item it = heroItems.get(index);
         dotRow.select(index, true);
+        // The title's badge for an app with no card to take its icon from: looked up with the
+        // picture, off the main thread, and handed over with it.
+        String badge = badgeFor(it);
+        boolean lookUp = badge != null && !badges.containsKey(badge) && badgeIcon(badge) == null;
         io.execute(() -> {
             if (req != heroReq) return;
             // Asked again between each step: a picture pressed past mid-way stops there, rather
@@ -3230,10 +3436,14 @@ public class MainActivity extends Activity {
             Bitmap shown = Suggestions.onGpu(bd);
             if (bdBlur != null) bdBlur.prepareToDraw();
             if (drawer != null) drawer.prepareToDraw();
-            // A title passed over for want of a picture needn't have its logo fetched either.
-            String logoPath = shown == null && dir != 0 ? "" : Suggestions.logoFor(this, it);
+            // A title passed over for want of a picture needn't have its logo (or badge) fetched either.
+            boolean passed = shown == null && dir != 0;
+            String logoPath = passed ? "" : Suggestions.logoFor(this, it);
             Bitmap logo = Suggestions.onGpu(logoPath.isEmpty() ? null : Suggestions.image(this, logoPath, "w500", 500));
+            boolean looked = lookUp && !passed;
+            Drawable badgeArt = looked ? packageIcon(badge) : null;
             handler.post(() -> {
+                if (looked) badges.put(badge, badgeArt);  // kept for next time, even for a slide pressed past
                 if (req != heroReq || heroItems.isEmpty()) return;
                 if (shown == null && dir != 0) {
                     // No picture (offline, or a bad file): never one show's title over another's
@@ -3338,17 +3548,17 @@ public class MainActivity extends Activity {
         if (idle) {
             // After the text, so it follows the new title's (some have no summary).
             heroOverview.setVisibility(heroOverview.getText().length() > 0 ? View.VISIBLE : View.INVISIBLE);
-            heroOverview.setAlpha(0.85f);
+            heroOverview.setAlpha(1f);
         }
         Suggestions.Provider p = it.provider();
-        // Not installed: Get and the app's name, as Apple's offers say (no badge names it then).
-        heroBtnText.setText(p != null && !installed(p.pkg) ? "Get " + p.name : "\u25B6  Open");
-        // The service's own app icon as its badge.
-        Drawable appIcon = null;
         boolean mine = Jellyfin.isLibraryLink(it.link);
-        if (mine) heroBtnText.setText("\u25B6  Play");
-        String badge = mine ? libraryApp() : p != null ? p.pkg : null;
-        if (badge != null && installed(badge)) appIcon = badgeIcon(badge);
+        // Not installed: Get and the app's name, as Apple's offers say (no badge names it then).
+        // Your library's titles say Open too: OK opens the title's page in your library's app,
+        // where Play is (until a Continue Watching shelf, whose OK would play).
+        heroBtnText.setText(!mine && p != null && !installed(p.pkg) ? "Get " + p.name : "\u25B6  Open");
+        // The service's own app icon as its badge.
+        String badge = badgeFor(it);
+        Drawable appIcon = badge != null && installed(badge) ? badgeIcon(badge) : null;
         heroProvider.setImageDrawable(appIcon);
         heroProvider.setVisibility(appIcon == null ? View.GONE : View.VISIBLE);
         if (logo != null) {
@@ -3370,22 +3580,46 @@ public class MainActivity extends Activity {
         return Jellyfin.isPlayer(shelfPkg) && installed(shelfPkg) ? shelfPkg : Jellyfin.player(this);
     }
 
+    /** Whether the app is installed: known at once for every app with a card (install), else asked once. */
     boolean installed(String pkg) {
         Boolean b = installedApps.get(pkg);
         if (b == null) installedApps.put(pkg, b = Suggestions.installed(this, pkg));
         return b;
     }
 
+    /** The app whose icon badges a title: the one it opens in (your library's app for your own titles). */
+    String badgeFor(Suggestions.Item it) {
+        if (Jellyfin.isLibraryLink(it.link)) return libraryApp();
+        Suggestions.Provider p = it.provider();
+        return p != null ? p.pkg : null;
+    }
+
+    /**
+     * An app's icon for a title's badge, with no package manager call on the main thread (a slide
+     * is changing meanwhile): a copy of its card's icon, or the one showHero looked up off the main
+     * thread for an app with no card. Null while neither has one.
+     */
     Drawable badgeIcon(String pkg) {
-        if (badges.containsKey(pkg)) return badges.get(pkg);
-        Drawable d = null;
-        try {
-            d = getPackageManager().getApplicationIcon(pkg);
-        } catch (PackageManager.NameNotFoundException ignored) {
-            // no badge
+        Drawable d = badges.get(pkg);
+        if (d != null || badges.containsKey(pkg)) return d;
+        for (AppEntry e : all.values()) {
+            if (!pkg.equals(e.pkg) || e.icon == null) continue;
+            // Its own drawable: one can't be shown in two places at once (the card has this one).
+            Drawable.ConstantState cs = e.icon.getConstantState();
+            if (cs != null) d = cs.newDrawable();
+            break;
         }
-        badges.put(pkg, d);
+        if (d != null) badges.put(pkg, d);
         return d;
+    }
+
+    /** An app's icon from the package manager (off the main thread), or null when it isn't installed. */
+    Drawable packageIcon(String pkg) {
+        try {
+            return getPackageManager().getApplicationIcon(pkg);
+        } catch (PackageManager.NameNotFoundException e) {
+            return null;
+        }
     }
 
     /**
@@ -3503,21 +3737,25 @@ public class MainActivity extends Activity {
             moveHeroInfo(0, 500, EASE);
             heroOverview.setVisibility(View.VISIBLE);
             heroButton.setVisibility(View.VISIBLE);
-            heroOverview.animate().alpha(0.85f).setDuration(400).setStartDelay(120).setInterpolator(EASE).start();
+            heroOverview.animate().alpha(1f).setDuration(400).setStartDelay(120).setInterpolator(EASE).start();
             heroButton.animate().alpha(1f).setDuration(400).setStartDelay(120).setInterpolator(EASE).start();
             heroChrome(120, 400);
             handler.removeCallbacks(heroAdvance);
         } else {
             heroButton.animate().scaleX(1f).scaleY(1f).setStartDelay(0).setDuration(240).setInterpolator(EASE).start();
-            heroButton.setElevation(0);
             dockBack();
             scroll.animate().translationY(0).setDuration(450).setInterpolator(EASE)
                     .setUpdateListener(null).withEndAction(this::dockLanded).start();
             moveHeroInfo(heroInfoRestY(), 450, EASE);
             heroOverview.animate().alpha(0f).setDuration(160).setStartDelay(0).setInterpolator(EASE)
                     .withEndAction(() -> heroOverview.setVisibility(View.INVISIBLE)).start();
+            // Its shadow goes with it: the lift's elevation is let go once the capsule has faded,
+            // rather than the shadow vanishing in one frame as the fade begins.
             heroButton.animate().alpha(0f).setDuration(160).setStartDelay(0).setInterpolator(EASE)
-                    .withEndAction(() -> heroButton.setVisibility(View.GONE)).start();
+                    .withEndAction(() -> {
+                        heroButton.setVisibility(View.GONE);
+                        heroButton.setElevation(0);
+                    }).start();
             heroChrome(120, 400);  // the chevron and hint come back up with the dock
             scheduleAdvance();
         }
@@ -3693,6 +3931,7 @@ public class MainActivity extends Activity {
         // clear that before the new app is left.
         appOpened = true;
         handler.removeCallbacks(returnRun);
+        libraryOpened = Jellyfin.isLibraryLink(it.link);  // its return checks the library (libraryAfterHandOff)
         openedKey = null;
         for (AppEntry e : shown) {
             if (e.key.startsWith(pkg + "/")) {
@@ -3749,6 +3988,18 @@ public class MainActivity extends Activity {
 
     float clockAlpha() {
         return Math.max(0f, 1f - scroll.getScrollY() / (shelfH * 0.4f));
+    }
+
+    /**
+     * A status pill (clock, weather) faded by the grid's scroll. Part way, it's drawn from a GPU
+     * layer: what's inside holds still while the rows move, so the layer is built once a glide
+     * and then just blended, where faded as it is it took an off-screen pass every frame. Fully
+     * shown or hidden it's drawn directly again. The layer is changed only when that changes.
+     */
+    static void scrollFade(View pill, float alpha) {
+        pill.setAlpha(alpha);
+        int type = alpha > 0f && alpha < 1f ? View.LAYER_TYPE_HARDWARE : View.LAYER_TYPE_NONE;
+        if (pill.getLayerType() != type) pill.setLayerType(type, null);
     }
 
     // ---------------------------------------------------------------- focus & shelf
@@ -4247,6 +4498,8 @@ public class MainActivity extends Activity {
     void install(Map<String, AppEntry> found) {
         all.clear();
         all.putAll(found);
+        // Every app with a card is installed: the slides' badges and buttons needn't ask (installed).
+        for (AppEntry e : found.values()) if (e.pkg != null) installedApps.put(e.pkg, true);
         partition();
     }
 
@@ -4776,14 +5029,20 @@ public class MainActivity extends Activity {
     /**
      * The network changed. Back online while Home is in front, what needs the internet is
      * refreshed; out of sight (an app in front, the screen off), the next return refreshes
-     * whatever is stale instead.
+     * whatever is stale instead. Under Control Centre, whose close doesn't refresh everything,
+     * it's caught up on as the panel closes (panelReturn).
      */
     void updateNet() {
-        if (readNet() && resumed) {
-            Weather.refresh(this, true, this::updateWeather);
-            loadHero(true);
-            if (Jellyfin.connected(this)) jellyfinShelf();
-        }
+        if (!readNet()) return;
+        if (resumed) netBack();
+        else netCameBack = true;
+    }
+
+    /** Back online: the weather, the carousel and your library's shelf, each fetched if it's due. */
+    void netBack() {
+        Weather.refresh(this, true, this::updateWeather);
+        loadHero(true);
+        if (Jellyfin.connected(this)) jellyfinShelf();
     }
 
     /** Reads the network's state into the status icon; true when it has just come back online. */
@@ -5030,8 +5289,6 @@ public class MainActivity extends Activity {
             return;
         }
         idle = true;
-        // Full screen shows what's on across all your services, not just the app you were on.
-        shelfFor(null, false);
         idleScrollY = scroll.getTranslationY();
         idleInfoY = heroInfoY;
         idleOverviewShown = heroOverview.getVisibility() == View.VISIBLE;
@@ -5042,15 +5299,21 @@ public class MainActivity extends Activity {
         // far as the carousel focused takes them (the dock just out of sight), so the whole move is
         // seen, setting off gently: nothing was pressed for it. All the way down to the bottom of
         // the screen, the dock was gone in the first eighth of a second and the rest was unseen.
+        // Full screen shows what's on across all your services, not just the app you were on: once
+        // the apps have gone, so the picture's decode and dissolve don't share the slide's frames
+        // (and the title isn't hurried to its place by the change). A wake on the way cancels the
+        // slide, and with it this.
         scroll.animate().translationY(Math.max(scroll.getTranslationY(), screenH - shelfH + dp(30)))
-                .setDuration(700).setInterpolator(STANDARD).setUpdateListener(null).start();
+                .setDuration(700).setInterpolator(STANDARD).setUpdateListener(null).withEndAction(() -> {
+                    if (idle) shelfFor(null, false);
+                }).start();
         moveHeroInfo(0, 700, STANDARD);
         heroChrome(0, 600);  // the page dots and meta line come up as the apps go
         weatherCard.animate().alpha(0f).setDuration(500).setInterpolator(EASE).start();
         heroButton.animate().alpha(0f).setDuration(300).setInterpolator(EASE).start();
         heroOverview.animate().cancel();
         heroOverview.setVisibility(heroOverview.getText().length() > 0 ? View.VISIBLE : View.INVISIBLE);
-        heroOverview.animate().alpha(0.85f).setDuration(600).setInterpolator(EASE).start();
+        heroOverview.animate().alpha(1f).setDuration(600).setInterpolator(EASE).start();
         handler.removeCallbacks(heroAdvance);
         scheduleAdvance();
     }
@@ -5070,9 +5333,9 @@ public class MainActivity extends Activity {
     void exitIdle() {
         if (!idle) return;
         idle = false;
-        // Back to the shelf of the app in focus (a dock app shows its own titles again).
+        // Back to the shelf of the app in focus (a dock app shows its own titles again), once the
+        // apps have slid back up (below): one movement at a time.
         handler.removeCallbacks(shelfUpdate);
-        handler.postDelayed(shelfUpdate, 260);
         // Back to the app grid, if that's where it went full screen from: the weather stays hidden
         // there, as it is whenever the grid is scrolled up.
         boolean toGrid = idleReturnIndex >= 0;
@@ -5090,7 +5353,13 @@ public class MainActivity extends Activity {
         boolean back = idleScrollY < screenH - shelfH;
         if (back) dockBack();
         scroll.animate().translationY(idleScrollY).setDuration(450).setInterpolator(EASE)
-                .setUpdateListener(null).withEndAction(back ? this::dockLanded : this::invalidateGlass).start();
+                .setUpdateListener(null).withEndAction(() -> {
+                    if (back) dockLanded();
+                    else invalidateGlass();
+                    // The app's own shelf a moment after the landing, clear of the dock glass's redraw.
+                    handler.removeCallbacks(shelfUpdate);
+                    handler.postDelayed(shelfUpdate, 80);
+                }).start();
         moveHeroInfo(idleInfoY, 450, EASE);
         heroChrome(0, 200);
         weatherCard.animate().alpha(toGrid ? 0f : weatherAlpha()).setDuration(350).setInterpolator(EASE).start();
@@ -5115,6 +5384,7 @@ public class MainActivity extends Activity {
     int tickCount;
     final Runnable weatherTick = new Runnable() {
         @Override public void run() {
+            weatherTickAt = SystemClock.uptimeMillis();
             boolean fresh = firstTick;
             firstTick = false;
             if (online(fresh)) Weather.refresh(MainActivity.this, false, MainActivity.this::updateWeather);
@@ -5122,7 +5392,7 @@ public class MainActivity extends Activity {
             // Carousel content rotates even if Home stays open for hours (fetches only when stale).
             if (++tickCount % 5 == 0 && !shelfView.hasFocus()) loadHero(online(false));
             timerGlyph();
-            handler.postDelayed(this, 60 * 1000L);
+            handler.postDelayed(this, WEATHER_TICK_MS);
         }
     };
 
