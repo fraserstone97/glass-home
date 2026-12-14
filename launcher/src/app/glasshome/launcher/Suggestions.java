@@ -105,13 +105,10 @@ final class Suggestions {
         /** The title on TMDB, for its full-size artwork (not saved). */
         int tmdbId;
 
-        /** Bumped when the way a logo is chosen changes, so saved choices are made again. */
-        static final int LOGO_V = 2;
-
         JSONObject toJson() throws Exception {
             return new JSONObject().put("id", id).put("providerId", providerId).put("type", type)
                     .put("title", title).put("overview", overview).put("backdrop", backdrop)
-                    .put("logo", logo == null ? "" : logo).put("logoV", LOGO_V).put("year", year).put("genres", genres).put("rating", rating)
+                    .put("logo", logo == null ? "" : logo).put("year", year).put("genres", genres).put("rating", rating)
                     .put("link", link);
         }
 
@@ -124,8 +121,7 @@ final class Suggestions {
             i.overview = o.optString("overview");
             i.backdrop = o.optString("backdrop");
             i.logo = o.optString("logo");
-            // Saved before logos were checked for channel taglines: chosen again.
-            if (i.logo.isEmpty() || o.optInt("logoV") < LOGO_V) i.logo = null;
+            if (i.logo.isEmpty()) i.logo = null;
             i.year = o.optString("year");
             i.genres = o.optString("genres");
             i.rating = o.optDouble("rating", 0);
@@ -207,7 +203,7 @@ final class Suggestions {
 
     /** One cache per top-shelf choice (recommendations, or nothing). */
     static File cacheFile(Context c) {
-        return new File(c.getFilesDir(), "suggestions_" + shelf(c) + "_uk10.json");  // bump when the service list or the picking changes
+        return new File(c.getFilesDir(), "suggestions_" + shelf(c) + "_uk11.json");  // bump when the service list or the picking changes (11: logos without channel taglines)
     }
 
     /** Cached list, or null when missing/stale. */
