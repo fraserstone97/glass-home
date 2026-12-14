@@ -16,9 +16,11 @@ import java.util.Calendar;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TimeZone;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -27,7 +29,8 @@ import java.util.regex.Pattern;
  * The Guide's listings: Freely's own London guide (the channels on Freely for a London address,
  * and seven days either side of today), the same data its web guide shows. Only the channels
  * whose broadcaster's app plays them are kept, as those are the ones the Guide can open. Fetched
- * a day at a time and kept on disk; a day is fetched again when its copy is four hours old.
+ * a day at a time and kept on disk (those channels' part of it only); a day is fetched again when
+ * its copy is four hours old.
  */
 final class GuideData {
     private GuideData() { }
@@ -142,21 +145,86 @@ final class GuideData {
 
     // ---------------------------------------------------------------- listings
 
-    /** One day's programmes (the day starting at midnight), by channel id; from disk when fresh. */
-    static Map<String, List<Show>> day(Context c, long midnight) throws Exception {
-        File f = new File(c.getCacheDir(), "guide_" + midnight / 1000 + ".json");
+    /**
+     * The start of a day's copy on disk. Each holds only the kept channels' part of Freely's day,
+     * about a quarter of it; copies under the older name held every channel, and prune drops them.
+     */
+    static final String DAY_FILE = "guide2_";
+
+    static File dayFile(Context c, long midnight) {
+        return new File(c.getCacheDir(), DAY_FILE + midnight / 1000 + ".json");
+    }
+
+    /**
+     * One day's programmes (the day starting at midnight) for the channels given, by channel id; from
+     * disk when fresh. The copy kept is just those channels' part of the day, and says which channels
+     * it was cut to: one cut before a channel joined the list is fetched again (and still used offline).
+     */
+    static Map<String, List<Show>> day(Context c, long midnight, List<Channel> channels) throws Exception {
+        Set<String> keep = new HashSet<>();
+        for (Channel ch : channels) keep.add(ch.id);
+        File f = dayFile(c, midnight);
         // A day that is over doesn't change, but its catch-up does: kept for a day, then fetched again.
         long now = System.currentTimeMillis();
         boolean past = addDays(midnight, 1) < now;
-        return load(f, past ? DAY : FRESH_MS, API + "tv-guide?nid=" + NID + "&start=" + midnight / 1000, GuideData::parseDay);
+        JSONObject copy = null;
+        if (fresh(f, past ? DAY : FRESH_MS)) {
+            try {
+                copy = new JSONObject(read(f));
+                if (covers(copy, keep)) return parseDay(copy, keep);
+            } catch (Exception bad) {
+                f.delete();  // a copy that doesn't read: fetched again
+                copy = null;
+            }
+        }
+        try {
+            // Kept only once it reads, as load() does.
+            JSONObject got = trimDay(new JSONObject(get(API + "tv-guide?nid=" + NID + "&start=" + midnight / 1000)), keep);
+            Map<String, List<Show>> out = parseDay(got, keep);
+            Suggestions.save(f, got.toString());
+            return out;
+        } catch (Exception e) {
+            if (copy == null) {
+                if (!f.exists()) throw e;
+                copy = new JSONObject(read(f));
+            }
+            return parseDay(copy, keep);  // offline: the last copy
+        }
     }
 
-    static Map<String, List<Show>> parseDay(String json) throws Exception {
+    /** Freely's day cut to the channels kept, as it's saved: their programmes, and which channels those are. */
+    static JSONObject trimDay(JSONObject day, Set<String> keep) throws Exception {
+        JSONArray progs = day.getJSONObject("data").getJSONArray("programs"), kept = new JSONArray();
+        for (int i = 0; i < progs.length(); i++) {
+            JSONObject p = progs.optJSONObject(i);
+            if (p != null && keep.contains(p.optString("service_id"))) kept.put(p);
+        }
+        return new JSONObject().put("data", new JSONObject().put("programs", kept)).put("kept", new JSONArray(keep));
+    }
+
+    /** Whether a saved day was cut to every channel wanted. */
+    static boolean covers(JSONObject copy, Set<String> keep) {
+        JSONArray had = copy.optJSONArray("kept");
+        if (had == null) return false;
+        Set<String> ids = new HashSet<>();
+        for (int i = 0; i < had.length(); i++) ids.add(had.optString(i));
+        return ids.containsAll(keep);
+    }
+
+    /** BBC's "subtitle" is often just the date (1/12/2026); that's on screen already. */
+    static final Pattern BBC_DATE = Pattern.compile("\\d{1,2}/\\d{1,2}/\\d{4}");
+
+    /** A day's programmes by channel id, for the channels kept: the others' programmes aren't read. */
+    static Map<String, List<Show>> parseDay(JSONObject day, Set<String> keep) throws Exception {
         Map<String, List<Show>> out = new HashMap<>();
-        JSONArray progs = new JSONObject(json).getJSONObject("data").getJSONArray("programs");
+        JSONArray progs = day.getJSONObject("data").getJSONArray("programs");
         SimpleDateFormat iso = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.UK), hm = format("HH:mm");
+        // Each time of day is written once: most are one programme's end and the next one's start, on many channels.
+        Map<Long, String> clock = new HashMap<>();
         for (int i = 0; i < progs.length(); i++) {
             JSONObject p = progs.getJSONObject(i);
+            String id = p.optString("service_id");
+            if (!keep.contains(id)) continue;
             JSONArray events = p.optJSONArray("events");
             if (events == null) continue;
             List<Show> list = new ArrayList<>();
@@ -170,14 +238,13 @@ final class GuideData {
                 }
                 s.end = s.start + duration(e.optString("duration"));
                 if (s.end <= s.start) continue;
-                s.startText = hm.format(new Date(s.start));
-                s.times = s.startText + " \u2013 " + hm.format(new Date(s.end));
+                s.startText = clock(s.start, hm, clock);
+                s.times = s.startText + " \u2013 " + clock(s.end, hm, clock);
                 s.title = e.optString("main_title");
                 String pid = e.optString("program_id", "");
                 s.programId = pid.isEmpty() ? null : pid;
                 String sub = e.optString("secondary_title", "");
-                // BBC's "subtitle" is often just the date; that's on screen already.
-                s.subtitle = sub.matches("\\d{1,2}/\\d{1,2}/\\d{4}") ? "" : sub;
+                s.subtitle = BBC_DATE.matcher(sub).matches() ? "" : sub;
                 String img = e.optString("image_url", "");
                 if (img.isEmpty()) img = e.optString("fallback_image_url", "");
                 s.image = img.isEmpty() ? null : img.replace("http://", "https://");
@@ -194,9 +261,16 @@ final class GuideData {
                 }
                 list.add(s);
             }
-            out.put(p.optString("service_id"), list);
+            out.put(id, list);
         }
         return out;
+    }
+
+    /** A time as the guide writes it (21:00), made once per parse for each time met. */
+    static String clock(long t, SimpleDateFormat hm, Map<Long, String> made) {
+        String text = made.get(t);
+        if (text == null) made.put(t, text = hm.format(new Date(t)));
+        return text;
     }
 
     static final Pattern ISO_DURATION = Pattern.compile("P(?:(\\d+)D)?T?(?:(\\d+)H)?(?:(\\d+)M)?(?:(\\d+)S)?");
@@ -252,18 +326,22 @@ final class GuideData {
         }
     }
 
-    /** Old days' copies, no longer in the guide's range. */
+    /** Old days' copies, no longer in the guide's range, and copies under an older name (every channel's day). */
     static void prune(Context c) {
         long oldest = addDays(dayStart(System.currentTimeMillis()), -DAYS_BACK - 1) / 1000;
-        File[] files = c.getCacheDir().listFiles((d, n) -> n.startsWith("guide_") && n.endsWith(".json"));
+        File[] files = c.getCacheDir().listFiles((d, n) -> n.startsWith("guide") && n.endsWith(".json"));
         if (files == null) return;
         for (File f : files) {
-            try {
-                long t = Long.parseLong(f.getName().substring(6, f.getName().length() - 5));
-                if (t < oldest) f.delete();
-            } catch (NumberFormatException e) {
-                f.delete();
+            String n = f.getName();
+            long t = -1;
+            if (n.startsWith(DAY_FILE)) {
+                try {
+                    t = Long.parseLong(n.substring(DAY_FILE.length(), n.length() - 5));
+                } catch (NumberFormatException e) {
+                    // not a day's copy: dropped
+                }
             }
+            if (t < oldest) f.delete();
         }
     }
 
