@@ -267,6 +267,8 @@ public class SearchActivity extends Activity {
     long createdAt;
     /** Opened over Home (not over another app). */
     boolean overHome;
+    /** A Glassfin film Search paused as it opened over it: it plays on when Back closes Search. */
+    GlassfinMic.PausedFilm pausedFilm;
 
     /**
      * Opened from its card on Home (MainActivity.launchAnimated), where the system grew it out of
@@ -290,6 +292,8 @@ public class SearchActivity extends Activity {
         ClipAudit.watch(this);  // a development check, off unless asked for over adb
         createdAt = SystemClock.uptimeMillis();
         overHome = MainActivity.onScreen;
+        // Over a film playing in Glassfin: it waits under the page, rather than playing on unseen.
+        if (!overHome) pausedFilm = GlassfinMic.pauseUnderSearch(this);
         tile = getIntent().getParcelableExtra(EXTRA_TILE);
         tileRadius = getIntent().getFloatExtra(EXTRA_TILE_RADIUS, 0f);
         FrameLayout root = new FrameLayout(this);
@@ -623,6 +627,7 @@ public class SearchActivity extends Activity {
     protected void onUserLeaveHint() {
         super.onUserLeaveHint();
         if (asking) return;  // the system's microphone question, over the page: Search stays for the answer
+        forgetFilm();  // off somewhere else (Home, an app, a title in Glassfin): the film isn't played again
         stopListening();
         dropOpening();
         finish();
@@ -639,12 +644,21 @@ public class SearchActivity extends Activity {
             showKeys();
             return;
         }
+        // Back to the app underneath: a film Search paused there plays on as the page goes.
+        GlassfinMic.resumeAfterSearch(this, pausedFilm);
+        pausedFilm = null;
         if (tile != null && overHome) {
             closeIntoTile();
             return;
         }
         super.onBackPressed();
         overridePendingTransition(0, R.anim.page_out);
+    }
+
+    /** The film Search paused is left as it is: Search won't play it again. */
+    void forgetFilm() {
+        if (pausedFilm != null) pausedFilm.forget();
+        pausedFilm = null;
     }
 
     @Override
@@ -654,6 +668,13 @@ public class SearchActivity extends Activity {
         if (stopped && toGlassfin(i)) return;  // Glassfin's own Search goes on top; this one stays as it was
         setIntent(i);
         live = new WeakReference<>(this);
+        if (stoppedAt > resumedAt) {
+            // Back in front from out of sight: a new visit, over whatever is in front now. A film
+            // paused on an earlier visit is left as it is; one playing in Glassfin now waits, as
+            // when Search opens.
+            forgetFilm();
+            if (!MainActivity.onScreen) pausedFilm = GlassfinMic.pauseUnderSearch(this);
+        }
         if (i.hasExtra(EXTRA_TILE)) {  // its card again (the mic button over it keeps the card it came from)
             tile = i.getParcelableExtra(EXTRA_TILE);
             tileRadius = i.getFloatExtra(EXTRA_TILE_RADIUS, 0f);
@@ -786,9 +807,13 @@ public class SearchActivity extends Activity {
     /** A title page was opened from here (Search is under it until it closes). */
     boolean opened;
 
+    /** When it last came to the front (uptime ms): stopped after that, it was out of sight. */
+    long resumedAt;
+
     @Override
     protected void onResume() {
         super.onResume();
+        resumedAt = SystemClock.uptimeMillis();
         // Back from a title page opened here: Recently Searched has it at the front now. After the
         // page's closing fade, so rebuilding takes no frames from it.
         if (opened) {
@@ -822,6 +847,7 @@ public class SearchActivity extends Activity {
         POSTERS.trimToSize(4 << 20);
         waiting.clear();
         posterFiles.shutdownNow();
+        forgetFilm();
     }
 
     static boolean isIn(View v, View parent) {
