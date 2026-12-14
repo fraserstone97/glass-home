@@ -2628,11 +2628,12 @@ public class MainActivity extends Activity {
 
     /**
      * One of full screen's side chevrons (dir -1 left, 1 right), saying Left and Right browse, as
-     * tvOS's carousels do: the Apple TV app's 80 px platter of 50% black with a thin chevron. One
-     * picture, drawn once; shown only while the carousel has focus.
+     * tvOS's carousels do: a 72 px platter of 50% black with a thin chevron. One picture, drawn
+     * once; shown only while the carousel has focus. It sits in the margin outside the text's
+     * column (side), so the app badge or logo never runs into it at mid-height.
      */
     View heroArrow(int dir) {
-        int s = dp(40);
+        int s = dp(36);
         Bitmap b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(b);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -2655,8 +2656,8 @@ public class MainActivity extends Activity {
         v.setAlpha(0f);
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(s, s,
                 Gravity.CENTER_VERTICAL | (dir < 0 ? Gravity.START : Gravity.END));
-        lp.leftMargin = dockOuter;
-        lp.rightMargin = dockOuter;
+        lp.leftMargin = dp(4);  // 8 + 72 px, short of the text column at side (90)
+        lp.rightMargin = dp(4);
         root.addView(v, lp);
         return v;
     }
