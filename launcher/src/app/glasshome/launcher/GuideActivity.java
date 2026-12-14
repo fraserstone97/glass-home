@@ -17,9 +17,11 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.SpannableStringBuilder;
 import android.text.TextUtils;
 import android.text.style.ForegroundColorSpan;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -42,6 +44,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
 
 /**
  * The Guide: what's on, as Freely's TV guide shows it (channels down the side, time across, a
@@ -56,10 +59,28 @@ public class GuideActivity extends Activity {
     static final long SPAN = 2 * GuideData.HOUR, HALF_HOUR = 30 * GuideData.MIN;
 
     final Handler ui = new Handler(Looper.getMainLooper());
-    final ExecutorService work = Executors.newSingleThreadExecutor();
-    final ExecutorService images = Executors.newFixedThreadPool(2);
+    /** The listings and the header's pictures are read at background priority: never in the way of the page's frames. */
+    final ExecutorService work = Executors.newSingleThreadExecutor(background("guide-listings"));
+    final ExecutorService images = Executors.newFixedThreadPool(2, background("guide-art"));
     /** The channels' logos, on a lane of their own: not queued behind the programmes' pictures. */
     final ExecutorService logoLane = Executors.newSingleThreadExecutor();
+
+    /** Threads at Android's background priority. */
+    static ThreadFactory background(String name) {
+        return job -> new Thread(() -> {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            job.run();
+        }, name);
+    }
+
+    /**
+     * A development check, off unless asked for with `adb shell setprop log.tag.GlassGuide DEBUG`
+     * (then open the Guide again): how long the listings take to read, and to reach the screen
+     * after the Guide opens, logged under GlassGuide.
+     */
+    static final String TIMING = "GlassGuide";
+    final boolean timing = Log.isLoggable(TIMING, Log.DEBUG);
+    long openedAt;
 
     /**
      * Channel logos, by address, kept for as long as Home runs: the Guide opens again with them
@@ -103,6 +124,7 @@ public class GuideActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        openedAt = SystemClock.uptimeMillis();
         ClipAudit.watch(this);  // a development check, off unless asked for over adb
         // No picture kept of it for coming back to: Android showed that (where it was left, the
         // day before) until it drew again at now. Its black shows instead, for a frame or two.
@@ -559,17 +581,23 @@ public class GuideActivity extends Activity {
     /** The channels and today's listings: on opening, and again when they're old (readIfOld). */
     void start() {
         try {
+            long began = SystemClock.uptimeMillis();
             List<GuideData.Channel> list = GuideData.channels(this);
             // The logos as soon as the channels are known: under way while today's listings come.
             ui.post(() -> {
                 for (GuideData.Channel ch : list) logo(ch);
             });
-            long today = GuideData.dayStart(System.currentTimeMillis());
-            java.util.Map<String, List<GuideData.Show>> day = GuideData.day(this, today);
+            long today = GuideData.dayStart(System.currentTimeMillis()), listed = SystemClock.uptimeMillis();
+            java.util.Map<String, List<GuideData.Show>> day = GuideData.day(this, today, list);
+            if (timing) {
+                Log.d(TIMING, "Today: channels " + (listed - began) + " ms, listings " + (SystemClock.uptimeMillis() - listed)
+                        + " ms, copy " + GuideData.dayFile(this, today).length() + " bytes");
+            }
             GuideData.merge(list, day);
             ui.post(() -> {
                 reading = false;
                 if (isDestroyed()) return;  // left while it loaded
+                if (timing && channels.isEmpty()) Log.d(TIMING, "First listing " + (SystemClock.uptimeMillis() - openedAt) + " ms after opening");
                 // Read again: at now if it was there, else the same place on the new listings.
                 boolean toNow = channels.isEmpty() || grid.atNow;
                 channels.clear();
@@ -627,7 +655,12 @@ public class GuideActivity extends Activity {
         work.execute(() -> {
             java.util.Map<String, List<GuideData.Show>> day;
             try {
-                day = GuideData.day(this, midnight);
+                long began = SystemClock.uptimeMillis();
+                day = GuideData.day(this, midnight, list);
+                if (timing) {
+                    Log.d(TIMING, dayWord(midnight, System.currentTimeMillis()) + ": listings " + (SystemClock.uptimeMillis() - began)
+                            + " ms, copy " + GuideData.dayFile(this, midnight).length() + " bytes");
+                }
             } catch (Exception e) {
                 ui.post(() -> {
                     if (read == reads) loading.remove(midnight);  // asked for again when next needed
