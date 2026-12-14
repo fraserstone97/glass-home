@@ -3806,10 +3806,19 @@ public class SearchActivity extends Activity {
             Suggestions.start(this, r.appLaunch);
             return;
         }
-        if (r.id == null && r.jellyfin != null) {  // only in your library: straight to it in Wholphin
+        if (r.id == null && r.jellyfin != null) {  // only in your library: straight to it in Glassfin
             remember(r);
             opened = true;
-            Jellyfin.play(this, r.jellyfin);
+            if (Jellyfin.GLASSFIN.equals(Jellyfin.player(this))) {
+                // Glassfin comes back here on Back, as tvOS returns to the search: Search stays under
+                // it like under a title page (no leave hint, so it doesn't close). A film Search
+                // paused isn't played again from here: this title replaces it.
+                forgetFilm();
+                Suggestions.start(this, Jellyfin.view(r.jellyfin, Jellyfin.GLASSFIN)
+                        .addFlags(Intent.FLAG_ACTIVITY_NO_USER_ACTION));
+            } else {
+                Jellyfin.play(this, r.jellyfin);
+            }
             return;
         }
         if (r.id == null && r.tmdbId > 0) {
