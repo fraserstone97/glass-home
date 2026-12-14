@@ -55,6 +55,9 @@ import java.util.concurrent.TimeUnit;
  * Home's clock pill, by the Guide's clock and in Control Centre's Sound tile; over everything else
  * it's a small glass circle where Home's gear sits, a window of KeysService's (an accessibility
  * overlay) holding one picture drawn once.
+ *
+ * The speakers' own name (as set in their app) is read once too, for the Sound tile in place of
+ * the connection's (name()). It stays on the TV, in this app's own settings, and is never logged.
  */
 final class SpeakerMute {
     private SpeakerMute() { }
@@ -62,6 +65,7 @@ final class SpeakerMute {
     static final String SERVICE = "_kef-info._tcp";
     static final String MUTE = "settings:/mediaPlayer/mute";
     static final String SOURCE = "settings:/kef/play/physicalSource";
+    static final String NAME = "settings:/deviceName";
     /** How long one long poll waits for a change before asking again (s). */
     static final int POLL_S = 25;
     /** How long a search for speakers listens (ms). */
@@ -71,6 +75,8 @@ final class SpeakerMute {
     /** A screen of Glass Home's that shows mute itself has gone: the corner pill waits this long (ms),
      *  so passing from Home to Control Centre and back doesn't flash it. */
     static final long COVER_GAP_MS = 300;
+    /** The speakers' name is shown only if they've answered within this long (ms): the long poll answers every POLL_S. */
+    static final long REACHED_MS = 2 * 60_000L;
 
     static final Handler main = new Handler(Looper.getMainLooper());
     private static final Object lock = new Object();
@@ -84,6 +90,12 @@ final class SpeakerMute {
 
     /** The speakers are muted while the TV's sound goes to them (read on the main thread). */
     private static boolean muted;
+    /** The speakers' own name, once read (kept in the "speakers" prefs); null until then. */
+    private static volatile String name;
+    /** When the speakers last answered (elapsedRealtime), 0 if not yet. */
+    private static volatile long reachedAt;
+    /** The service name the speakers chosen by find() go by on the network: their name if they don't give one. */
+    private static volatile String foundAs;
     private static final Set<Runnable> listeners = new HashSet<>();
 
     /** Muted now: for the screens that show it themselves. */
@@ -161,6 +173,8 @@ final class SpeakerMute {
     static void follow() {
         SharedPreferences prefs = app.getSharedPreferences("speakers", Context.MODE_PRIVATE);
         String host = prefs.getString("host", null);
+        name = prefs.getString("name", null);
+        boolean named = false;  // their name read since they were found (or since start-up)
         String queue = null;
         long look = LOOK_MIN_MS;
         int fails = 0;
@@ -180,6 +194,7 @@ final class SpeakerMute {
                         continue;
                     }
                     look = LOOK_MIN_MS;
+                    named = false;
                     prefs.edit().putString("host", host).apply();
                 }
                 if (fresh) {
@@ -188,6 +203,10 @@ final class SpeakerMute {
                 }
                 if (queue == null) {
                     read(host);
+                    if (!named) {
+                        named = true;
+                        readName(host, prefs);
+                    }
                     queue = subscribe(host);
                 }
                 long asked = android.os.SystemClock.elapsedRealtime();
@@ -299,6 +318,7 @@ final class SpeakerMute {
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
                 byte[] buf = new byte[1024];
                 for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+                reachedAt = android.os.SystemClock.elapsedRealtime();
                 return out.toString("UTF-8");
             }
         } finally {
@@ -348,18 +368,76 @@ final class SpeakerMute {
         synchronized (seen) {
             all = new ArrayList<>(seen);
         }
-        String any = null;
+        String any = null, anyAs = null;
         for (NsdServiceInfo s : all) {
             String host = resolve(nsd, s);
             if (host == null) continue;
             try {
-                if (fromTv(value(host, SOURCE).optString("kefPhysicalSource", ""))) return host;
-                if (any == null) any = host;
+                if (fromTv(value(host, SOURCE).optString("kefPhysicalSource", ""))) {
+                    foundAs = s.getServiceName();
+                    return host;
+                }
+                if (any == null) {
+                    any = host;
+                    anyAs = s.getServiceName();
+                }
             } catch (IOException | org.json.JSONException ignored) {
                 // found, but not answering: the next one
             }
         }
+        foundAs = anyAs;
         return any;
+    }
+
+    /**
+     * Reads the speakers' own name and keeps it: their device name, else the name they go by on
+     * the network without the id some add to it. A name read before stays if neither answers.
+     */
+    static void readName(String host, SharedPreferences prefs) {
+        String n = null;
+        try {
+            n = tidyName(value(host, NAME).optString("string_", ""));
+        } catch (IOException | org.json.JSONException ignored) {
+            // not answered: the network name, below
+        }
+        if (n == null && foundAs != null) n = tidyName(withoutId(foundAs));
+        if (n == null || n.equals(name)) return;
+        name = n;
+        prefs.edit().putString("name", n).apply();
+    }
+
+    /** Trimmed, and null when empty; cut short if it's long (the tile shortens it further). */
+    static String tidyName(String n) {
+        if (n == null) return null;
+        n = n.trim();
+        if (n.isEmpty()) return null;
+        return n.length() > 40 ? n.substring(0, 40).trim() : n;
+    }
+
+    /**
+     * A network service name without a trailing id: "(…)" at the end, or a run of hex digits with
+     * a digit in it after a space, dash or underscore that's long enough not to be a year or a
+     * room number ("Kitchen 2" and "Den 2024" stay as they are).
+     */
+    static String withoutId(String n) {
+        n = n.replaceAll("\\s*[(\\[][^)\\]]*[)\\]]\\s*$", "");
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("^(.*\\S)[\\s_-]+([0-9A-Fa-f]{4,12})$").matcher(n);
+        if (m.matches()) {
+            String id = m.group(2);
+            if (id.matches(".*[0-9].*") && (id.length() >= 6 || id.matches(".*[A-Fa-f].*"))) n = m.group(1);
+        }
+        return n;
+    }
+
+    /**
+     * The speakers' own name, while the TV's sound goes to them and they've answered in the last
+     * couple of minutes; null otherwise, so the Sound tile names the connection instead.
+     */
+    static String name() {
+        String n = name;
+        if (n == null || app == null) return null;
+        long ago = android.os.SystemClock.elapsedRealtime() - reachedAt;
+        return reachedAt > 0 && ago < REACHED_MS && toSpeakers() ? n : null;
     }
 
     @SuppressWarnings("deprecation")  // resolveService: its replacement is Android 14+ only
@@ -464,55 +542,90 @@ final class SpeakerMute {
         if (want) {
             float u = Ui.unit(s);
             if (picture == null) picture = picture(s);
-            ImageView v = new ImageView(s);
-            v.setImageBitmap(picture);
-            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(picture.getWidth(), picture.getHeight(),
-                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                    PixelFormat.TRANSLUCENT);
             // Exactly where Home's gear sits (its status row: 24 units in from the top and the right).
-            lp.gravity = Gravity.TOP | Gravity.RIGHT;
-            lp.x = Math.round(24 * u);
-            lp.y = Math.round(24 * u);
-            lp.setTitle("Glass Home mute");
-            try {
-                s.getSystemService(WindowManager.class).addView(v, lp);
-            } catch (RuntimeException e) {
-                return;  // the service is going: nowhere to show it
-            }
-            pill = v;
-            v.setAlpha(0f);
-            v.animate().alpha(1f).setDuration(200).setInterpolator(MainActivity.EASE).start();
+            pill = corner(s, picture, Math.round(24 * u), Math.round(24 * u), "Glass Home mute");
         } else {
             ImageView v = pill;
             pill = null;
-            v.animate().alpha(0f).setDuration(160).setInterpolator(MainActivity.EASE).withEndAction(() -> {
-                try {
-                    s.getSystemService(WindowManager.class).removeView(v);
-                } catch (RuntimeException ignored) {
-                    // the service went first, and the window with it
-                }
-            }).start();
+            uncorner(s, v, false);
         }
     }
 
+    /** The mute circle is in the corner now (SleepWarning sits beside it). */
+    static boolean pillUp() {
+        return pill != null;
+    }
+
     /**
-     * The corner pill: speaker.slash.fill on a glass circle the size of Home's gear. Nothing behind
-     * it can be sampled from another app's window, so the glass sits on a dark film instead of a
-     * blur, which keeps the white glyph readable over a bright picture. Drawn once, shown as is.
+     * A picture put up near the top-right corner over any app, `x` in from the right and `y` down
+     * from the top: a window of the accessibility service's that takes no focus or touches, fading
+     * in. Null when the service is going and there's nowhere to show it.
      */
+    static ImageView corner(AccessibilityService s, Bitmap picture, int x, int y, String title) {
+        ImageView v = new ImageView(s);
+        v.setImageBitmap(picture);
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(picture.getWidth(), picture.getHeight(),
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT);
+        lp.gravity = Gravity.TOP | Gravity.RIGHT;
+        lp.x = x;
+        lp.y = y;
+        lp.setTitle(title);
+        try {
+            s.getSystemService(WindowManager.class).addView(v, lp);
+        } catch (RuntimeException e) {
+            return null;  // the service is going: nowhere to show it
+        }
+        v.setAlpha(0f);
+        v.animate().alpha(1f).setDuration(200).setInterpolator(MainActivity.EASE).start();
+        return v;
+    }
+
+    /** Takes a corner() window away: fading out, or at once (`now`). */
+    static void uncorner(AccessibilityService s, ImageView v, boolean now) {
+        if (s == null || v == null) return;
+        if (now) {
+            v.animate().cancel();
+            try {
+                s.getSystemService(WindowManager.class).removeViewImmediate(v);
+            } catch (RuntimeException ignored) {
+                // the service went first, and the window with it
+            }
+            return;
+        }
+        v.animate().alpha(0f).setDuration(160).setInterpolator(MainActivity.EASE).withEndAction(() -> {
+            try {
+                s.getSystemService(WindowManager.class).removeView(v);
+            } catch (RuntimeException ignored) {
+                // the service went first, and the window with it
+            }
+        }).start();
+    }
+
+    /**
+     * The corner pictures' glass, filling w x h as a capsule (a circle when square). Nothing behind
+     * another app's window can be sampled, so the glass sits on a dark `film` instead of a blur,
+     * which keeps what's drawn on it readable over a bright picture.
+     */
+    static void glass(Context c, Canvas cv, int w, int h, int film) {
+        float u = Ui.unit(c);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(film);
+        cv.drawRoundRect(0, 0, w, h, h / 2f, h / 2f, p);
+        Glass g = new Glass(h / 2f, Math.max(1f, u * 0.6f), Glass.REGULAR);
+        g.setBounds(0, 0, w, h);
+        g.draw(cv);
+    }
+
+    /** The corner pill: speaker.slash.fill on a glass circle the size of Home's gear. Drawn once, shown as is. */
     static Bitmap picture(Context c) {
         float u = Ui.unit(c);
         int s = Math.round(34 * u);
         Bitmap b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
         Canvas cv = new Canvas(b);
-        Paint film = new Paint(Paint.ANTI_ALIAS_FLAG);
-        film.setColor(0x66000000);
-        cv.drawCircle(s / 2f, s / 2f, s / 2f, film);
-        Glass g = new Glass(s / 2f, Math.max(1f, u * 0.6f), Glass.REGULAR);
-        g.setBounds(0, 0, s, s);
-        g.draw(cv);
+        glass(c, cv, s, s, 0x66000000);
         int gs = Math.round(s * 0.6f);
         cv.drawBitmap(Glyphs.get("speaker.slash", gs, Color.WHITE), (s - gs) / 2f, (s - gs) / 2f, null);
         return b;
