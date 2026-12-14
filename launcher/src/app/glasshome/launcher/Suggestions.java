@@ -605,18 +605,32 @@ final class Suggestions {
         return sources;
     }
 
-    /** Title-treatment logo for an item (English preferred), fetched once and cached in the list. */
+    /**
+     * Title-treatment logo for an item (English preferred), fetched once and cached in the list.
+     * Its picture comes onto the disk here too: the carousel asks for each title's logo ahead of
+     * its slide, so the slide never waits for the picture to download.
+     */
     static String logoFor(Context c, Item it) {
-        if (it.logo != null) return it.logo;
-        if (!source(c).equals(SRC_TMDB)) return "";
-        try {
-            JSONArray logos = get(c, "/" + it.type + "/" + it.id + "/images?include_image_language=en,null")
-                    .optJSONArray("logos");
-            it.logo = bestLogo(logos);
-        } catch (Exception e) {
-            it.logo = "";
+        // A library title's id is a stand-in made from its library id, not TMDB's: asking TMDB
+        // with it would waste a request (or fetch another title's logo).
+        if (it.logo == null && source(c).equals(SRC_TMDB) && !Jellyfin.isLibraryLink(it.link)) {
+            try {
+                JSONArray logos = get(c, "/" + it.type + "/" + it.id + "/images?include_image_language=en,null")
+                        .optJSONArray("logos");
+                it.logo = bestLogo(logos);
+            } catch (Exception e) {
+                it.logo = "";
+            }
         }
-        return it.logo;
+        String logo = it.logo == null ? "" : it.logo;
+        if (!logo.isEmpty()) {
+            try {
+                download(c, logo, "w500");  // the size the carousel opens it at
+            } catch (Exception ignored) {
+                // fetched when its slide is shown instead
+            }
+        }
+        return logo;
     }
 
     static Map<Integer, String> genres(Context c, String kind) {
@@ -659,8 +673,8 @@ final class Suggestions {
 
     /**
      * A title's best backdrop on TMDB, where studios upload their key art at full size (often
-     * 4K): textless first (no title printed on it), then English, the best rated, at least
-     * 1920 px wide. Null without a key, without a match, or offline.
+     * 4K): textless first (no title printed on it; else English), then no wider than 2560 px,
+     * then the best rated; at least 1920 px wide. Null without a key, without a match, or offline.
      */
     static String tmdbBackdrop(Context c, String type, int tmdbId) {
         return tmdbArt(c, type, tmdbId)[0];
@@ -689,10 +703,12 @@ final class Suggestions {
                 JSONObject o = b.getJSONObject(i);
                 if (o.optInt("width") < 1920) continue;
                 boolean textless = o.isNull("iso_639_1");
-                // Textless first, then best liked; a 4K original only if nothing near the screen's
-                // own width will do (it looks no sharper here, and takes far longer to fetch and open).
-                double score = (textless ? 10 : 0) + (o.optInt("width") <= 2560 ? 1.5 : 0)
-                        + o.optDouble("vote_average", 0) + Math.min(o.optInt("vote_count"), 10) * 0.05;
+                // In tiers: textless first, then near the screen's own width (2560 or less), then
+                // best liked. A 4K original wins only when no textless picture of 2560 or less
+                // exists: it looks no sharper here, and takes far longer to fetch and open. The
+                // likes add up to under 10, so they only ever choose within a tier.
+                double score = (textless ? 20 : 0) + (o.optInt("width") <= 2560 ? 10 : 0)
+                        + Math.min(o.optDouble("vote_average", 0), 9) + Math.min(o.optInt("vote_count"), 10) * 0.05;
                 if (score > bestScore) {
                     bestScore = score;
                     best = o.optString("file_path");
@@ -773,7 +789,22 @@ final class Suggestions {
             while (o.outWidth / (o.inSampleSize * 2) >= maxWidth) o.inSampleSize *= 2;
             o.inJustDecodeBounds = false;
             o.inMutable = true;  // the carousel paints its shades straight onto it, with no copy
-            return decoded(f, BitmapFactory.decodeFile(f.getPath(), o));
+            // A full-screen picture wider than the screen (a 2560 px original) is opened at the
+            // screen's width, as screenImage does: about half the memory held while it's shown,
+            // and drawn about 1:1, so it doesn't shimmer as it pans. Small pictures stay as they are.
+            int w = o.outWidth / o.inSampleSize;
+            boolean scale = maxWidth >= 1280 && w > maxWidth * 11 / 10;
+            if (scale) {
+                o.inScaled = true;
+                o.inDensity = w;
+                o.inTargetDensity = maxWidth;
+            }
+            Bitmap b = decoded(f, BitmapFactory.decodeFile(f.getPath(), o));
+            // The scaling marks the picture with an odd density, which would shrink it wherever
+            // it's drawn at a point (the carousel's blurred glass copies are): with no density it
+            // draws at its own size, as an unscaled picture does.
+            if (scale && b != null) b.setDensity(Bitmap.DENSITY_NONE);
+            return b;
         } catch (Exception e) {
             return null;
         }
@@ -844,14 +875,22 @@ final class Suggestions {
             con.setReadTimeout(15000);
             try {
                 if (con.getResponseCode() != 200) return null;
-                byte[] data = readAll(con.getInputStream());
                 // A file of its own: two lanes fetching one picture at once (a title's logo, asked
-                // for ahead and by its page) each wrote over the other's half-written copy.
+                // for ahead and by its page) each wrote over the other's half-written copy. The
+                // picture goes straight onto the disk as it arrives, never whole in memory (a 4K
+                // original is several megabytes), and takes its name only once it's complete.
                 File tmp = File.createTempFile(f.getName(), ".part", dir);
-                try (OutputStream os = new FileOutputStream(tmp)) {
-                    os.write(data);
+                try {
+                    try (InputStream in = con.getInputStream(); OutputStream os = new FileOutputStream(tmp)) {
+                        byte[] buf = new byte[16384];
+                        int n;
+                        while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+                    }
+                    if (!tmp.renameTo(f)) tmp.delete();
+                } catch (Exception e) {
+                    tmp.delete();  // cut off part-way: fetched again next time
+                    throw e;
                 }
-                if (!tmp.renameTo(f)) tmp.delete();
             } finally {
                 con.disconnect();
             }
@@ -875,9 +914,12 @@ final class Suggestions {
      */
     static boolean sharp(Context c, Item it) {
         // With a TMDB key, the studio's own artwork at full size; JustWatch's pictures otherwise.
-        String art = tmdbBackdrop(c, it.type, it.tmdbId);
-        if (art != null) {
-            it.backdrop = art;
+        String[] art = tmdbArt(c, it.type, it.tmdbId);
+        if (art[0] != null) {
+            it.backdrop = art[0];
+            // The title logo came in the same answer: the slide shows it in place of the title in
+            // text, as tvOS does (the text stays for titles TMDB has no logo for).
+            if (art[1] != null) it.logo = art[1];
             return true;
         }
         if (it.alts.size() < 2) return sharp(c, it.backdrop);
