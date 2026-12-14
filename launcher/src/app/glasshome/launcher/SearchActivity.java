@@ -109,8 +109,20 @@ public class SearchActivity extends Activity {
 
     final Handler ui = new Handler(Looper.getMainLooper());
     final ExecutorService io = Executors.newSingleThreadExecutor();
-    /** Each search on its own thread: a new one never waits for one that's been typed past. */
-    final ExecutorService searches = Executors.newCachedThreadPool();
+    /**
+     * Each search on its own thread: a new one never waits for one that's been typed past. At
+     * background priority, as a title page's lookups are, so fetching and reading the answers
+     * never takes the processor from drawing the page while you type.
+     */
+    final ExecutorService searches = Executors.newCachedThreadPool(behindDrawing("search"));
+
+    /** Threads at background priority: what they do never takes the processor from drawing. */
+    static java.util.concurrent.ThreadFactory behindDrawing(String name) {
+        return job -> new Thread(() -> {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            job.run();
+        }, name);
+    }
     /** The search running now: a newer one stops it. */
     Future<?> running;
     EditText field;
@@ -809,6 +821,7 @@ public class SearchActivity extends Activity {
         AMBIENT.evictAll();
         POSTERS.trimToSize(4 << 20);
         waiting.clear();
+        posterFiles.shutdownNow();
     }
 
     static boolean isIn(View v, View parent) {
@@ -2161,23 +2174,71 @@ public class SearchActivity extends Activity {
         l.add(new Slot(art, s));
     }
 
-    /** Posters fill in as they arrive, in order, each fading into its placeholder. */
+    /** How many posters' files are fetched ahead of the one being opened, side by side. */
+    static final int FILES_AHEAD = 3;
+    final ExecutorService posterFiles = Executors.newFixedThreadPool(FILES_AHEAD, behindDrawing("poster files"));
+    /** Those fetches, by address, while they're on their way. */
+    final Map<String, Future<?>> fetching = new ConcurrentHashMap<>();
+
+    /**
+     * Posters fill in as they arrive, in order, each fading into its placeholder. The next few
+     * files are fetched meanwhile, so one slow answer from the network doesn't hold up those after
+     * it; each is still opened and handed to the graphics chip here, one at a time, so the work
+     * beside the rising rows stays small.
+     */
     void posters(int gen, List<SearchBrain.Shelf> shelves) {
+        List<String> todo = new ArrayList<>();
         for (SearchBrain.Shelf sh : shelves) {
             for (Result r : sh.items) {
-                if (gen != generation) return;
-                String url = r.poster;
-                if (url == null || "app".equals(r.type) || POSTERS.get(url) != null || !DECODING.add(url)) continue;
-                try {
-                    Bitmap bm = Suggestions.image(this, url, "", u(150));
-                    if (bm == null) continue;
-                    Bitmap shown = Suggestions.onGpu(bm);
-                    POSTERS.put(url, shown);
-                    ui.post(() -> fill(url, shown));
-                } finally {
-                    DECODING.remove(url);
-                }
+                if (r.poster != null && !"app".equals(r.type) && !todo.contains(r.poster)) todo.add(r.poster);
             }
+        }
+        for (int i = 0; i < todo.size(); i++) {
+            if (gen != generation) return;
+            for (int k = i + 1; k <= i + FILES_AHEAD && k < todo.size(); k++) fetchAhead(gen, todo.get(k));
+            String url = todo.get(i);
+            if (POSTERS.get(url) != null || !DECODING.add(url)) continue;
+            try {
+                awaitFile(url);
+                Bitmap bm = Suggestions.image(this, url, "", u(150));
+                if (bm == null) continue;
+                Bitmap shown = Suggestions.onGpu(bm);
+                POSTERS.put(url, shown);
+                ui.post(() -> fill(url, shown));
+            } catch (InterruptedException e) {
+                return;  // the search was typed past, or the page has closed
+            } finally {
+                DECODING.remove(url);
+            }
+        }
+    }
+
+    /** A poster's file already on its way is waited for, rather than fetched a second time at once. */
+    void awaitFile(String url) throws InterruptedException {
+        Future<?> on = fetching.get(url);
+        if (on == null) return;
+        try {
+            on.get();
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.CancellationException e) {
+            // opened all the same (and fetched then, if it has to be)
+        }
+    }
+
+    /** A poster's file fetched to the disk cache in the background, unless it's ready or on its way. */
+    void fetchAhead(int gen, String url) {
+        if (POSTERS.get(url) != null || fetching.containsKey(url)) return;
+        try {
+            fetching.computeIfAbsent(url, u -> posterFiles.submit(() -> {
+                try {
+                    if (gen == generation) Suggestions.download(this, u, "");
+                } catch (Exception e) {
+                    // fetched again when it's opened
+                } finally {
+                    fetching.remove(u);
+                }
+            }));
+        } catch (Exception e) {
+            // the page has closed
         }
     }
 
