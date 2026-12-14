@@ -2535,6 +2535,9 @@ public class MainActivity extends Activity {
         heroProvider.setOutlineProvider(roundedOutline(dp(7)));
         heroProvider.setClipToOutline(true);
         heroProvider.setElevation(dp(2));
+        // The app badge shows in full screen only: docked, tvOS shows the title alone (the
+        // focused dock icon already says whose shelf it is). See heroChrome.
+        heroProvider.setAlpha(0f);
         LinearLayout.LayoutParams pvlp = new LinearLayout.LayoutParams(dp(30), dp(30));
         pvlp.bottomMargin = dp(12);
         heroInfo.addView(heroProvider, pvlp);
@@ -2758,6 +2761,7 @@ public class MainActivity extends Activity {
         boolean arrows = full && !idle && heroItems.size() > 1;
         fadeTo(heroDots, full ? 1f : 0f, delay, ms);
         fadeTo(heroMeta, full ? 1f : 0f, delay, ms);
+        fadeTo(heroProvider, full ? 1f : 0f, delay, ms);
         // The chevron and hint ride with the apps as they slide away: gone in full screen, or
         // they'd peek in at the bottom edge. In the app grid the chevron stays, at the top. With
         // no carousel at all there's nothing up there to point at.
