@@ -1,5 +1,7 @@
 package app.glasshome.launcher;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.ArgbEvaluator;
 import android.animation.ValueAnimator;
 import android.app.Activity;
@@ -7,8 +9,13 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -20,8 +27,10 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
+import android.text.TextPaint;
 import android.text.TextUtils;
 import android.text.style.ForegroundColorSpan;
+import android.text.style.ReplacementSpan;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.ViewGroup;
@@ -53,6 +62,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 /**
  * A title's page, opened from Search, laid out as tvOS 26's: the backdrop, with everything at the
@@ -88,15 +98,20 @@ public class DetailActivity extends Activity {
     /** The last eight titles asked for ahead, each good for ten minutes. */
     static final android.util.LruCache<String, Ahead> AHEAD = new android.util.LruCache<>(8);
 
-    /** Those lookups, at background priority (they never take the processor from drawing); gone when idle. */
+    /** Threads at background priority: what they do never takes the processor from drawing. */
+    static java.util.concurrent.ThreadFactory backgroundThreads(String name) {
+        return job -> new Thread(() -> {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            job.run();
+        }, name);
+    }
+
+    /** Those lookups, at background priority; gone when idle. */
     static final ExecutorService LOOKUPS;
 
     static {
         java.util.concurrent.ThreadPoolExecutor pool = new java.util.concurrent.ThreadPoolExecutor(4, 4, 30,
-                java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.LinkedBlockingQueue<>(), job -> new Thread(() -> {
-                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
-                    job.run();
-                }, "ahead"));
+                java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.LinkedBlockingQueue<>(), backgroundThreads("ahead"));
         pool.allowCoreThreadTimeOut(true);
         LOOKUPS = pool;
     }
@@ -258,15 +273,20 @@ public class DetailActivity extends Activity {
     }
 
     final Handler ui = new Handler(Looper.getMainLooper());
-    /** The details, then How to Watch's pictures. */
-    final ExecutorService io = Executors.newSingleThreadExecutor();
+    /** The details, then How to Watch's pictures. Like the other two, at background priority. */
+    final ExecutorService io = Executors.newSingleThreadExecutor(backgroundThreads("page"));
     /** Alongside: TMDB's artwork and the backdrop, then Related's posters. */
-    final ExecutorService side = Executors.newSingleThreadExecutor();
+    final ExecutorService side = Executors.newSingleThreadExecutor(backgroundThreads("page art"));
     /**
      * Related, on a lane of its own: behind the artwork it often landed after the shelves were
      * built, and pushed the one in focus down the screen.
      */
-    final ExecutorService rel = Executors.newSingleThreadExecutor();
+    final ExecutorService rel = Executors.newSingleThreadExecutor(backgroundThreads("page related"));
+    /**
+     * Opened once the page has settled (its fade-ups done, the shelves below built), or has
+     * failed to fill: a sharper backdrop over the copy carried from Search waits for it.
+     */
+    final java.util.concurrent.CountDownLatch settledGate = new java.util.concurrent.CountDownLatch(1);
     ImageView backdrop, logo;
     /** The title's name or logo; shown before the details came (nameEarly); the details shown. */
     View nameSlot;
@@ -393,6 +413,8 @@ public class DetailActivity extends Activity {
         hero.addView(synopsis, margins(u(8)));
         meta = text(12, "medium", 0xB3FFFFFF);
         meta.setAlpha(0f);
+        // Its icons and badges sit beside its words, never over them: faded as its parts (see fadeIn).
+        meta.forceHasOverlappingRendering(false);
         hero.addView(meta, margins(u(8)));
 
         // The buttons at the left; Starring and Director at the right, level with them.
@@ -452,6 +474,7 @@ public class DetailActivity extends Activity {
         page.removeCallbacks(scrollStart);
         if (scroller != null) scroller.cancel();
         if (arriving != null) arriving.cancel();
+        settledGate.countDown();
         io.shutdownNow();
         side.shutdownNow();
         rel.shutdownNow();
@@ -518,22 +541,34 @@ public class DetailActivity extends Activity {
         if (token && tmdb > 0) art(type, tmdb, knownBackdrop);
         else if (!token && !carried && knownBackdrop != null) {
             artStarted = true;
-            side.execute(() -> backdrop(knownBackdrop));
+            side.execute(() -> backdrop(knownBackdrop, false));
         }
-        if (id == null) return;
-        // The list of what's in your library, when it's out of date: a title that has just come
-        // into it gets its button when the list is back (libraryLate).
-        if (Jellyfin.indexDue(this)) {
-            Context app = getApplicationContext();
-            Jellyfin.BACKGROUND.execute(() -> {
-                if (Jellyfin.fetchIndex(app)) ui.post(this::libraryLate);
-            });
+        if (id == null) {
+            settledGate.countDown();  // no page to wait for
+            return;
         }
+        // (The list of what's in your library is brought up to date once the page has settled:
+        // refreshIndex.)
         // The details, cast and trailers: usually asked for already, while its result had focus.
         Ahead a = ahead(this, id, tmdb, type);
         io.execute(() -> {
             try {
                 JSONObject n = a.node.get();
+                node = n;
+                seriesTitle = "SHOW".equals(n.optString("objectType"));
+                // Played in Glassfin, else Wholphin: without either the library's button would do nothing.
+                glassfin = Suggestions.installed(this, Jellyfin.GLASSFIN);
+                playable = glassfin || Suggestions.installed(this, Jellyfin.WHOLPHIN);
+                // Your copy, and what the server says of it (what Play plays, your place in it, the
+                // file's badges), asked for now, alongside the rest.
+                String mine = library(n, true);
+                long asked = android.os.SystemClock.uptimeMillis();
+                Future<?> copying = null;
+                if (mine != null) {
+                    ui.post(() -> adopt(mine));
+                    copying = askCopy(mine);
+                    libraryArt();
+                }
                 // Sorted out here, with each app's banner, so the page builds in one go.
                 List<Offer> offers = offers(n);
                 PackageManager pm = getPackageManager();
@@ -551,16 +586,24 @@ public class DetailActivity extends Activity {
                 // Without them in time, JustWatch's cast list and clips.
                 tmdbCast = got(a.cast, 2500);
                 tmdbVideos = got(a.clips, 1000);
-                String mine = library(n);
-                ui.post(() -> {
-                    yours = mine;
-                    show(n, offers);
-                });
+                // The server's answer about your copy, when it comes within 300 ms of asking: the
+                // main button is then built with its words ("Resume", "Play S2, E4") rather than
+                // changing them as the page arrives.
+                long left = 300 - (android.os.SystemClock.uptimeMillis() - asked);
+                if (copying != null && left > 0) {
+                    try {
+                        copying.get(left, TimeUnit.MILLISECONDS);
+                    } catch (Exception e) {
+                        // still asking: the button's words follow when it answers
+                    }
+                }
+                ui.post(() -> show(n, offers));
             } catch (Exception e) {
                 ui.post(() -> {
                     if (isDestroyed()) return;
                     meta.setText("Details aren’t available right now.");
                     filled = true;
+                    settledGate.countDown();
                     if (!nameEarly) fadeIn(nameSlot, 0);
                     fadeIn(meta, 0);
                 });
@@ -569,17 +612,24 @@ public class DetailActivity extends Activity {
         rel.execute(() -> related(type, tmdb));
     }
 
-    /** TMDB's artwork for the title when there's a key (else the fallback): the backdrop, then its logo. */
+    /**
+     * TMDB's artwork for the title when there's a key (else the fallback): the backdrop, then its
+     * logo. With Search's copy of the picture already on screen, the logo comes first and the
+     * sharper backdrop is opened only once the page has settled, so its decoding stays out of the
+     * page's fade-ups.
+     */
     void art(String type, int tmdb, String fallback) {
         artStarted = true;
+        boolean later = carried;
         side.execute(() -> {
             String[] art = Suggestions.tmdbArt(this, type, tmdb);
             String url = art[0] != null ? art[0] : fallback;
-            if (url != null) backdrop(url);
+            if (url != null && !later) backdrop(url, false);
             if (art[1] != null && !gone()) {
                 Bitmap lb = Suggestions.onGpu(Suggestions.image(this, art[1], "", logoW));
                 if (lb != null) ui.post(() -> showLogo(lb));
             }
+            if (url != null && later) backdrop(url, true);
         });
     }
 
@@ -591,9 +641,25 @@ public class DetailActivity extends Activity {
         return isFinishing() || isDestroyed();
     }
 
-    /** Opens the full-size picture (off the UI thread) and brings it in. */
-    void backdrop(String url) {
+    /**
+     * Opens the full-size picture (off the UI thread) and brings it in. [afterSettling]: fetched
+     * now, but opened only once the page has settled (or 2.5 s on, whatever happens).
+     */
+    void backdrop(String url, boolean afterSettling) {
         if (gone()) return;
+        if (afterSettling) {
+            try {
+                Suggestions.download(this, url, "");
+            } catch (Exception e) {
+                // asked for again as it's opened
+            }
+            try {
+                settledGate.await(2500, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                return;  // the page has closed
+            }
+            if (gone()) return;
+        }
         Bitmap bm = Suggestions.screenImage(this, url, screenW);
         if (bm != null) ui.post(() -> showBackdrop(bm));
     }
@@ -793,7 +859,10 @@ public class DetailActivity extends Activity {
     void show(JSONObject n, List<Offer> offers) {
         if (isDestroyed()) return;
         JSONObject c = n.optJSONObject("content");
-        if (c == null) return;
+        if (c == null) {
+            settledGate.countDown();
+            return;
+        }
         filled = true;
         boolean series = "SHOW".equals(n.optString("objectType"));
         title.setText(Suggestions.cleanTitle(c.optString("title", titleText == null ? "" : titleText)));
@@ -822,8 +891,8 @@ public class DetailActivity extends Activity {
         if (!length.isEmpty()) m.add(length);
         String scores = scores(c.optJSONObject("scoring"));
         if (!scores.isEmpty()) m.add(scores);
-        meta.setText(TextUtils.join(" · ", m));
-        SearchActivity.showIcons(meta);
+        metaWords = TextUtils.join(" · ", m);
+        setMeta();
 
         // Starring … / Director …: grey labels, white names.
         List<String[]> people = tmdbCast != null ? tmdbPeople(tmdbCast, series) : people(c.optJSONArray("credits"), series);
@@ -847,10 +916,13 @@ public class DetailActivity extends Activity {
 
         actions.removeAllViews();
         View first = primary(offers);
+        showProgress(false);
         shown = n;
+        offersShown = offers;
         main = first;
         ways.items.removeAllViews();
         tiles.clear();
+        if (yours != null) libraryCard(false);
         for (Offer o : offers) way(o);
         // The services' logos first: the trailer search below can take a while, and they're on
         // the same lane.
@@ -875,17 +947,11 @@ public class DetailActivity extends Activity {
                 });
             });
         }
-        if (offers.isEmpty()) {
-            TextView none = text(12.5f, "regular", 0x99FFFFFF);
-            none.setText(elsewhere ? "Only to rent or buy in apps that aren\u2019t on this TV."
-                    : "Not available to stream, rent or buy in the UK right now.");
-            ways.items.addView(none);
-        }
+        if (offers.isEmpty() && libraryCard == null) noWays();
         // The main button; else the first button there is (Trailer); else the first way to watch.
         placed = first != null ? first : actions.getChildCount() > 0 ? actions.getChildAt(0)
                 : offers.isEmpty() ? null : ways.items.getChildAt(0);
         if (placed != null) placed.requestFocus();
-        if (listNew) libraryLate();
         fadeIn(actions, 120);
         fadeIn(waysLabel, 160);
         fadeIn(ways, 200);
@@ -898,17 +964,19 @@ public class DetailActivity extends Activity {
         build[0] = () -> {
             if (isDestroyed()) return;
             boolean moving = arriving != null && arriving.isRunning() || backdrop.getLayerType() == View.LAYER_TYPE_NONE;
-            if (moving && android.os.SystemClock.uptimeMillis() < latest) ui.postDelayed(build[0], 100);
-            else sections(n, c, series, people);
+            if (moving && android.os.SystemClock.uptimeMillis() < latest) {
+                ui.postDelayed(build[0], 100);
+                return;
+            }
+            sections(n, c, series, people);
+            // Settled: a sharper backdrop over Search's copy is opened now, and the list of
+            // what's in your library brought up to date.
+            settledGate.countDown();
+            refreshIndex();
         };
         ui.postDelayed(build[0], 700);
     }
 
-    /**
-     * The one main button, as Apple's: your own copy; else Watch on the best free service you have;
-     * else Open in the service or store you have (you may not subscribe, so it doesn't promise
-     * to play: you buy, rent, subscribe or add the channel there); else Get the app that streams it.
-     */
     /** Offers there were, but only from shops whose apps aren't on the TV. */
     volatile boolean elsewhere;
 
@@ -917,58 +985,451 @@ public class DetailActivity extends Activity {
     /** The title's details once the page is built, the main button, and where focus was put. */
     JSONObject shown;
     View main, placed;
-    /** The list came back while the page was still loading. */
-    boolean listNew;
+    /** How to Watch as built: the main button falls back to it if your copy goes from the library. */
+    List<Offer> offersShown;
+    /** How to Watch's line when there's no way to watch, if it's showing. */
+    TextView none;
+
+    /** The title's details once they came, for looking it up again off the UI thread. */
+    volatile JSONObject node;
+    /** The title is a series, by its details. */
+    volatile boolean seriesTitle;
+    /** Glassfin is here (it plays your copy); it or Wholphin is (one opens it). Found off the UI thread. */
+    volatile boolean glassfin, playable;
+    /**
+     * Library ids the server has said it no longer has: a moved file comes back under a new id,
+     * and the old one never returns, so it's never offered again.
+     */
+    static final Set<String> DEAD = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** What the server last said of your copy (null before it has, or when it couldn't be asked). */
+    Jellyfin.Copy copy;
+    /** It couldn't be asked (the server away): the button opens the title rather than promising to play. */
+    boolean copyFailed;
+    /** Asking after your copy now: until it answers, OK waits for it (never a moved title's old id). */
+    boolean asking;
+    /** The main button while it's your copy's, the progress beside it, and How to Watch's card for it. */
+    PillText libraryPill;
+    TextView progress;
+    View libraryCard;
+    /** Glassfin's banner for that card, made off the UI thread. */
+    volatile Drawable libraryArt;
+    /** The meta line's words, before your copy's badges. */
+    CharSequence metaWords;
 
     /**
-     * Your copy: the one Search found for it, else looked up in the saved list of your library by
-     * the title itself, so the page has it however it was reached. Off the main thread.
+     * Your copy: the one Search found for it ([extra]), else looked up in the saved list of your
+     * library by the title itself, so the page has it however it was reached. Off the main thread.
      */
-    String library(JSONObject n) {
-        String found = getIntent().getStringExtra("jellyfin");
+    String library(JSONObject n, boolean extra) {
+        if (!playable) return null;
+        String found = extra ? getIntent().getStringExtra("jellyfin") : null;
+        if (found != null && !DEAD.contains(found)) return found;
         JSONObject c = n.optJSONObject("content");
-        // (Played in Glassfin or Wholphin: without either the button would do nothing.)
-        if (!Suggestions.installed(this, Jellyfin.GLASSFIN) && !Suggestions.installed(this, Jellyfin.WHOLPHIN)) return null;
-        if (found != null || c == null || !Jellyfin.connected(this)) return found;
+        if (c == null || !Jellyfin.connected(this)) return null;
         JSONObject ext = c.optJSONObject("externalIds");
         int tmdb = ext == null ? 0 : Suggestions.parseInt(ext.optString("tmdbId"));
         if (tmdb <= 0) tmdb = getIntent().getIntExtra("tmdb", 0);
-        return Jellyfin.find(Jellyfin.owned(this), c.optString("title", ""), c.optInt("originalReleaseYear", 0),
+        String id = Jellyfin.find(Jellyfin.owned(this), c.optString("title", ""), c.optInt("originalReleaseYear", 0),
                 "SHOW".equals(n.optString("objectType")), tmdb);
+        return id == null || DEAD.contains(id) ? null : id;
+    }
+
+    /** Your copy, found as the page loads: the server is being asked about it. */
+    void adopt(String id) {
+        if (yours != null || DEAD.contains(id)) return;
+        yours = id;
+        asking = true;
+    }
+
+    /** Asks the server about your copy (on the lookups' lane); the answer comes to copied(). */
+    Future<?> askCopy(String id) {
+        Context app = getApplicationContext();
+        boolean series = seriesTitle;
+        return LOOKUPS.submit(() -> {
+            Jellyfin.Copy k = Jellyfin.copyOf(app, id, series);
+            ui.post(() -> copied(id, k));
+        });
     }
 
     /**
-     * The list of your library came back after the page was built (it was out of date): a copy
-     * found only now takes the main button's place, and its focus if you hadn't moved.
+     * The server's answer about your copy: the main button takes its words ("Resume", "Play S2,
+     * E4"), with the progress beside it and the file's badges in the meta line. A title the server
+     * no longer has under this id is looked for again (revive).
      */
-    void libraryLate() {
-        if (shown == null) {
-            listNew = true;  // the page is still on its way: it looks again once it's built
+    void copied(String id, Jellyfin.Copy k) {
+        if (isDestroyed() || !id.equals(yours)) return;  // for an id the page has moved on from
+        if (k != null && k.gone) {
+            DEAD.add(id);
+            revive(id);
             return;
         }
-        if (isDestroyed() || yours != null) return;
-        String mine = library(shown);
-        if (mine == null) return;
-        yours = mine;
+        asking = false;
+        copyFailed = k == null;
+        copy = k;
+        showCopy();
+        runDeferred();
+    }
+
+    /**
+     * Your copy's id has gone (the file moved, and came back under a new id): the list of your
+     * library is downloaded again at once and the title found in it, then asked about once more.
+     */
+    void revive(String dead) {
+        JSONObject n = node;
+        Context app = getApplicationContext();
+        boolean series = seriesTitle;
+        Jellyfin.BACKGROUND.execute(() -> {
+            if (gone()) return;
+            Jellyfin.fetchIndex(app, true);
+            String fresh = n == null ? null : library(n, false);
+            Jellyfin.Copy k = fresh == null ? null : Jellyfin.copyOf(app, fresh, series);
+            ui.post(() -> revived(dead, fresh, k));
+        });
+    }
+
+    /** Found again under its new id, and the button plays that; else it goes, and the services' takes its place. */
+    void revived(String dead, String fresh, Jellyfin.Copy k) {
+        if (isDestroyed() || !dead.equals(yours)) return;
+        if (fresh == null || k != null && k.gone) {
+            if (fresh != null) DEAD.add(fresh);
+            dropLibrary();
+            return;
+        }
+        yours = fresh;
+        asking = false;
+        copyFailed = k == null;
+        copy = k;
+        showCopy();
+        runDeferred();
+    }
+
+    /**
+     * The list of what's in your library, brought up to date once the page has settled: two tiny
+     * questions mostly, the whole list only when something has changed (Jellyfin.fetchIndex). A
+     * new list may change the main button (libraryLate).
+     */
+    void refreshIndex() {
+        if (!Jellyfin.indexDue(this)) return;
+        Context app = getApplicationContext();
+        JSONObject n = shown;
+        Jellyfin.BACKGROUND.execute(() -> {
+            if (!Jellyfin.fetchIndex(app) || gone()) return;
+            List<String[]> all = Jellyfin.owned(app);
+            String fresh = library(n, false);
+            if (fresh != null) libraryArt();
+            ui.post(() -> libraryLate(all, fresh));
+        });
+    }
+
+    /** Glassfin's banner for How to Watch's card for your copy, made off the UI thread like the services'. */
+    void libraryArt() {
+        if (glassfin && libraryArt == null) libraryArt = onGpu(banner(getPackageManager(), Jellyfin.GLASSFIN), u(56), u(32));
+    }
+
+    /**
+     * A new list of your library ([all]; the title in it, [fresh]) came after the page was built.
+     * A copy found only now takes the main button's place, and its focus if you hadn't moved. One
+     * now under a new id (moved) has the button play that. One gone from the library loses its
+     * button, unless the server has just said it's there.
+     */
+    void libraryLate(List<String[]> all, String fresh) {
+        if (isDestroyed() || shown == null) return;
+        String now = yours;
+        if (now != null) {
+            if (DEAD.contains(now) || Jellyfin.listed(all, now)) return;  // being found again, or still there
+            if (fresh != null) {
+                yours = fresh;
+                asking = true;
+                copyFailed = false;
+                askCopy(fresh);  // its words stay as they are meanwhile: it's the same title
+            } else if (!asking && (copy == null || copyFailed)) {
+                dropLibrary();
+            }
+            return;
+        }
+        if (fresh == null || !playable) return;
+        yours = fresh;
+        asking = true;
+        copy = null;
+        copyFailed = false;
         View old = main;
         boolean focus = old != null ? old.hasFocus() : placed != null && placed.hasFocus();
-        View b = pill("▶  Play from Your Library", v -> Jellyfin.play(this, mine));
+        View b = libraryButton();
         actions.removeView(b);
         actions.addView(b, old == null ? 0 : actions.indexOfChild(old));
         if (focus) b.requestFocus();
         if (old != null) actions.removeView(old);
-        for (int i = 0; i < actions.getChildCount(); i++) {
-            ((LinearLayout.LayoutParams) actions.getChildAt(i).getLayoutParams()).leftMargin = i == 0 ? 0 : u(8);
-        }
-        actions.requestLayout();
+        spaceActions();
         main = b;
         b.setAlpha(0f);
         b.animate().alpha(1f).setDuration(240).setInterpolator(LINEAR).start();
+        libraryCard(true);
+        askCopy(fresh);
     }
 
+    /**
+     * Your copy has gone from the library: its button fades out (160 ms) with its progress, and
+     * the services' main button takes its place (and focus, if it had it); How to Watch's card for
+     * it and its badges go too.
+     */
+    void dropLibrary() {
+        yours = null;
+        asking = false;
+        copy = null;
+        copyFailed = false;
+        deferred = null;
+        if (shown == null) return;  // the page is built without it
+        PillText b = libraryPill;
+        View p = progress, card = libraryCard;
+        libraryPill = null;
+        progress = null;
+        libraryCard = null;
+        setMeta();
+        if (b != null) {
+            main = null;
+            if (p != null) p.animate().alpha(0f).setDuration(160).setInterpolator(LINEAR).start();
+            b.animate().alpha(0f).setDuration(160).setInterpolator(LINEAR).withEndAction(() -> {
+                if (isDestroyed()) return;
+                // In its place once it has gone, so nothing beside it moves while it fades.
+                View next = yours == null ? primary(offersShown) : null;
+                if (next != null) {
+                    actions.removeView(next);
+                    actions.addView(next, actions.indexOfChild(b));
+                    next.setAlpha(0f);
+                    main = next;
+                }
+                if (b.hasFocus()) {
+                    View to = next;
+                    for (int i = 0; to == null && i < actions.getChildCount(); i++) {
+                        View v = actions.getChildAt(i);
+                        if (v != b && v.isFocusable()) to = v;
+                    }
+                    if (to == null && ways.items.getChildCount() > 0) to = ways.items.getChildAt(0);
+                    if (to != null) to.requestFocus();
+                }
+                actions.removeView(b);
+                if (p != null) actions.removeView(p);
+                spaceActions();
+                if (next != null) next.animate().alpha(1f).setDuration(240).setInterpolator(LINEAR).start();
+            }).start();
+        }
+        if (card != null) {
+            card.animate().alpha(0f).setDuration(160).setInterpolator(LINEAR).withEndAction(() -> {
+                if (isDestroyed()) return;
+                if (card.hasFocus()) {
+                    int at = ways.items.indexOfChild(card);
+                    View to = ways.items.getChildCount() > at + 1 ? ways.items.getChildAt(at + 1) : main;
+                    if (to != null) to.requestFocus();
+                }
+                ways.items.removeView(card);
+                if (ways.items.getChildCount() == 0) noWays();
+                spaceWays();
+            }).start();
+        }
+    }
+
+    /** OK on your copy's button: plays it in Glassfin (the series' next episode, from where you were). */
+    void playLibrary() {
+        String id = yours;
+        if (id == null) return;
+        if (asking) {
+            defer(this::playLibrary);  // the answer first: never a moved title's old id, never the wrong episode
+            return;
+        }
+        Jellyfin.Copy k = copy;
+        if (glassfin && !copyFailed && k != null && k.playId != null
+                && Suggestions.start(this, Jellyfin.playIntent(k.playId, resumes(k) ? k.posMs : 0))) return;
+        Suggestions.start(this, Jellyfin.view(id, glassfin ? Jellyfin.GLASSFIN : Jellyfin.WHOLPHIN));
+    }
+
+    /** OK on How to Watch's card for your copy: its page in Glassfin (episodes, versions, audio). */
+    void openLibrary() {
+        String id = yours;
+        if (id == null) return;
+        if (asking) {
+            defer(this::openLibrary);
+            return;
+        }
+        Suggestions.start(this, Jellyfin.view(id, Jellyfin.GLASSFIN));
+    }
+
+    /**
+     * OK pressed while the server was still being asked about your copy: done when it answers, if
+     * that's within six seconds and the page is still in front.
+     */
+    Runnable deferred;
+    long deferredAt;
+    boolean resumed;
+
+    void defer(Runnable r) {
+        deferred = r;
+        deferredAt = android.os.SystemClock.uptimeMillis();
+    }
+
+    void runDeferred() {
+        Runnable r = deferred;
+        deferred = null;
+        if (r != null && resumed && !asking && android.os.SystemClock.uptimeMillis() - deferredAt < 6000) r.run();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        resumed = false;
+        deferred = null;  // left for another app (or the press's own): it isn't done later
+    }
+
+    /**
+     * Back on the page (from Glassfin, say): where you are in your copy may have moved on, so the
+     * server is asked again, a moment later so it has heard from the player first. The button
+     * keeps its words meanwhile, and OK waits for the answer rather than resume from the old place.
+     */
+    @Override
+    protected void onRestart() {
+        super.onRestart();
+        if (yours == null || shown == null || asking) return;
+        asking = true;
+        ui.postDelayed(() -> {
+            if (yours != null) askCopy(yours);
+        }, 600);
+    }
+
+    /** Part-watched, and not watched to the end: Resume, from where you stopped. */
+    static boolean resumes(Jellyfin.Copy k) {
+        return k.posMs > 0 && !k.played;
+    }
+
+    /**
+     * Your copy's button, in Glassfin's own words: "Resume" or "Play" for a film, "Resume S2, E4"
+     * or "Play S2, E4" for a series; "Play" while the server is still being asked. "Open in
+     * Glassfin" when it can't be asked or has nothing to play, as the button then opens the title.
+     */
+    String libraryLabel() {
+        if (!glassfin) return "Open in Wholphin";
+        Jellyfin.Copy k = copy;
+        if (copyFailed || k != null && k.playId == null) return "Open in Glassfin";
+        if (k == null) return "▶  Play";
+        String episode = k.series && k.season > 0 && k.episode > 0 ? " S" + k.season + ", E" + k.episode : "";
+        return (resumes(k) ? "▶  Resume" : "▶  Play") + episode;
+    }
+
+    /** The main button as your copy's. */
+    View libraryButton() {
+        libraryPill = (PillText) pill(libraryLabel(), v -> playLibrary());
+        return libraryPill;
+    }
+
+    /** The page brought up to date with what the server said of your copy. */
+    void showCopy() {
+        if (shown == null || libraryPill == null) return;  // built with it
+        relabel(libraryPill, libraryLabel());
+        showProgress(true);
+        setMeta();
+    }
+
+    /**
+     * Beside your copy's button, when you're part-way through: a thin still capsule of how far,
+     * and "42 min left". One plain text with its drawing, no layer or shadow, no taller than the
+     * buttons.
+     */
+    void showProgress(boolean late) {
+        Jellyfin.Copy k = copy;
+        boolean want = libraryPill != null && k != null && !copyFailed && resumes(k) && k.runMs > k.posMs;
+        if (!want) {
+            if (progress != null) {
+                actions.removeView(progress);
+                progress = null;
+                spaceActions();
+            }
+            return;
+        }
+        if (progress == null) {
+            progress = text(12, "medium", 0xB3FFFFFF);
+            progress.setGravity(Gravity.CENTER_VERTICAL);
+            progress.setSingleLine(true);
+            progress.setCompoundDrawablePadding(u(8));
+            actions.addView(progress, actions.indexOfChild(libraryPill) + 1, new LinearLayout.LayoutParams(-2, u(37)));
+            spaceActions();
+            if (late) {
+                progress.setAlpha(0f);
+                progress.animate().alpha(1f).setDuration(160).setInterpolator(LINEAR).start();
+            }
+        }
+        Bar bar = new Bar(k.posMs / (float) k.runMs);
+        bar.setBounds(0, 0, u(46), Math.max(2, u(3.5f)));
+        progress.setCompoundDrawablesRelative(bar, null, null, null);
+        progress.setText(runtime((int) Math.max(1, Math.round((k.runMs - k.posMs) / 60_000.0))) + " left");
+    }
+
+    /** The buttons' spacing after one has come or gone: 8 apart, a little more around the progress. */
+    void spaceActions() {
+        for (int i = 0; i < actions.getChildCount(); i++) {
+            View v = actions.getChildAt(i);
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) v.getLayoutParams();
+            lp.leftMargin = i == 0 ? 0 : v == progress ? u(14) : u(8);
+            lp.rightMargin = v == progress ? u(6) : 0;
+        }
+        actions.requestLayout();
+    }
+
+    /** How to Watch's cards' spacing after one has come or gone. */
+    void spaceWays() {
+        for (int i = 0; i < ways.items.getChildCount(); i++) {
+            ((LinearLayout.LayoutParams) ways.items.getChildAt(i).getLayoutParams()).leftMargin = i == 0 ? 0 : u(10);
+        }
+        ways.items.requestLayout();
+    }
+
+    /** How to Watch with no way to watch: a line saying so. */
+    void noWays() {
+        none = text(12.5f, "regular", 0x99FFFFFF);
+        none.setText(elsewhere ? "Only to rent or buy in apps that aren\u2019t on this TV."
+                : "Not available to stream, rent or buy in the UK right now.");
+        ways.items.addView(none);
+    }
+
+    /**
+     * How to Watch's first card, with Glassfin's banner: your copy's page in Glassfin, with its
+     * episodes, versions and audio, as the main button now plays at once.
+     */
+    void libraryCard(boolean late) {
+        if (!glassfin || libraryCard != null) return;
+        Offer o = new Offer();
+        o.name = "Your Library";
+        o.service = "Glassfin";
+        o.part = "Open in Glassfin";
+        o.installed = true;
+        o.art = libraryArt;
+        View card = way(o);
+        card.setOnClickListener(v -> openLibrary());
+        ways.items.removeView(card);
+        ways.items.addView(card, 0);
+        if (none != null) {
+            ways.items.removeView(none);
+            none = null;
+        }
+        spaceWays();
+        libraryCard = card;
+        if (late) {
+            card.setAlpha(0f);
+            card.animate().alpha(1f).setDuration(240).setInterpolator(LINEAR).start();
+        }
+    }
+
+    /**
+     * The one main button, as Apple's: your own copy; else Watch on the best free service you have;
+     * else Open in the service or store you have (you may not subscribe, so it doesn't promise
+     * to play: you buy, rent, subscribe or add the channel there); else Get the app that streams it.
+     */
     View primary(List<Offer> offers) {
-        String mine = yours;
-        if (mine != null) return pill("▶  Play from Your Library", v -> Jellyfin.play(this, mine));
+        if (yours != null) return libraryButton();
         // Ranked: anything free comes before a subscription.
         for (Offer o : offers) {
             if (o.installed && (o.free || o.ads || o.subscription)) {
@@ -984,6 +1445,118 @@ public class DetailActivity extends Activity {
             if ((o.subscription || o.free || o.ads) && o.pkg != null && !o.installed) return pill("Get " + o.service, v -> open(o));
         }
         return null;
+    }
+
+    /** Your copy's badges for the meta line, as tvOS's: 4K, Dolby Vision or HDR10, CC. */
+    static List<String> badges(Jellyfin.Copy k) {
+        List<String> out = new ArrayList<>();
+        // By either side: a widescreen 4K film's picture is 3840 across but well under 2000 high.
+        if (k.width >= 3200 || k.height >= 2000) out.add("4K");
+        String r = k.range;
+        if (r.startsWith("DOVI") && !"DOVIInvalid".equals(r)) out.add("Dolby Vision");
+        else if ("HDR10Plus".equals(r)) out.add("HDR10+");
+        else if ("HDR10".equals(r)) out.add("HDR10");
+        // No Dolby Atmos: the TV's sound goes out as stereo, so it would promise what's never heard.
+        if (k.textSubs) out.add("CC");
+        return out;
+    }
+
+    /** The meta line: its words, then your copy's badges when the server has said what the file is. */
+    void setMeta() {
+        if (metaWords == null) return;
+        SpannableStringBuilder sb = new SpannableStringBuilder(metaWords);
+        Jellyfin.Copy k = yours != null && !copyFailed ? copy : null;
+        if (k != null) {
+            for (String b : badges(k)) {
+                if (sb.length() > 0) sb.append("  ");
+                int at = sb.length();
+                sb.append(b);
+                sb.setSpan(new Badge(), at, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+        }
+        meta.setText(sb);
+        SearchActivity.showIcons(meta);
+    }
+
+    /**
+     * A badge in the meta line, as tvOS's: its words small and bold in a thin rounded outline,
+     * in the line's own colour, centred on it and never taller than the words beside it.
+     */
+    final class Badge extends ReplacementSpan {
+        final float pad = u(3.5f), stroke = Math.max(1, u(0.75f)), radius = u(2.5f);
+        final Rect cap = new Rect();
+        final RectF box = new RectF();
+
+        TextPaint small(Paint p) {
+            TextPaint t = new TextPaint(p);
+            t.setTypeface(Ui.font(DetailActivity.this, "semibold"));
+            t.setTextSize(p.getTextSize() * 0.72f);
+            return t;
+        }
+
+        @Override
+        public int getSize(Paint p, CharSequence s, int start, int end, Paint.FontMetricsInt fm) {
+            if (fm != null) p.getFontMetricsInt(fm);  // the line's own height
+            return Math.round(small(p).measureText(s, start, end) + 2 * pad + stroke);
+        }
+
+        @Override
+        public void draw(Canvas c, CharSequence s, int start, int end, float x, int top, int y, int bottom, Paint p) {
+            TextPaint t = small(p);
+            Paint.FontMetrics line = p.getFontMetrics();
+            float mid = y + (line.ascent + line.descent) / 2f;
+            t.getTextBounds("H", 0, 1, cap);
+            float half = cap.height() / 2f + pad * 0.7f, left = x + stroke / 2f;
+            box.set(left, mid - half, left + t.measureText(s, start, end) + 2 * pad, mid + half);
+            Paint outline = new Paint(Paint.ANTI_ALIAS_FLAG);
+            outline.setStyle(Paint.Style.STROKE);
+            outline.setStrokeWidth(stroke);
+            outline.setColor(p.getColor());
+            c.drawRoundRect(box, radius, radius, outline);
+            t.setColor(p.getColor());
+            c.drawText(s, start, end, left + pad, mid + cap.height() / 2f, t);
+        }
+    }
+
+    /** A thin, still progress capsule: a faint track, white as far as you've watched. */
+    static final class Bar extends Drawable {
+        final float done;
+        final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final RectF r = new RectF();
+        int alpha = 255;
+
+        Bar(float done) {
+            this.done = Math.max(0f, Math.min(1f, done));
+        }
+
+        @Override
+        public void draw(Canvas c) {
+            Rect b = getBounds();
+            float rad = b.height() / 2f;
+            r.set(b);
+            paint.setColor(0x4DFFFFFF);
+            paint.setAlpha(0x4D * alpha / 255);
+            c.drawRoundRect(r, rad, rad, paint);
+            r.right = b.left + Math.max(b.height(), b.width() * done);
+            paint.setColor(0xE6FFFFFF);
+            paint.setAlpha(0xE6 * alpha / 255);
+            c.drawRoundRect(r, rad, rad, paint);
+        }
+
+        @Override
+        public void setAlpha(int a) {
+            alpha = a;
+            invalidateSelf();
+        }
+
+        @Override
+        public void setColorFilter(ColorFilter f) {
+        }
+
+        @Override
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
+        }
     }
 
     static SpannableStringBuilder label(SpannableStringBuilder sb, String s) {
@@ -1476,14 +2049,17 @@ public class DetailActivity extends Activity {
     View pill(String label, View.OnClickListener click) {
         Glass white = new Glass(u(40), u(0.6f), Glass.REGULAR);
         white.grow = u(2);
-        TextView t = text(15.5f, "semibold", Color.WHITE);
+        PillText t = new PillText(this, white);
+        Ui.textSize(t, 15.5f);
+        t.setTypeface(Ui.font(this, "semibold"));
+        t.setTextColor(Color.WHITE);
         t.setText(label);
         t.setGravity(Gravity.CENTER);
         t.setPadding(u(22), 0, u(22), 0);
         t.setBackground(white);
         t.setFocusable(true);
         t.setClickable(true);
-        white.tint = f -> t.setTextColor((int) EV.evaluate(f, Color.WHITE, 0xFF111114));
+        white.tint = f -> t.tint();
         t.setOnFocusChangeListener((v, has) -> Glass.focus(white, has, 75, 150, FOCUS_IN, FOCUS_OUT));
         t.setOnClickListener(click);
         // At either end of the buttons, Left and Right stay put: there was nothing beside it, and
@@ -1493,6 +2069,58 @@ public class DetailActivity extends Activity {
         if (actions.getChildCount() > 0) lp.leftMargin = u(8);
         actions.addView(t, lp);
         return t;
+    }
+
+    /** A button's words, which can fade on their own (a relabel) while its glass stays as it is. */
+    static final class PillText extends TextView {
+        final Glass plate;
+        /** The words' own opacity, with the focus tint's colour. */
+        float words = 1f;
+        ValueAnimator relabel;
+        String target;
+
+        PillText(Context c, Glass plate) {
+            super(c);
+            this.plate = plate;
+        }
+
+        void tint() {
+            int c = (int) EV.evaluate(plate.getFocus(), Color.WHITE, 0xFF111114);
+            setTextColor((c & 0x00FFFFFF) | (Math.round(Color.alpha(c) * words) << 24));
+        }
+    }
+
+    /**
+     * New words on a button where it is: the old ones fade out and the new ones in (160 ms in
+     * all), its glass and focus untouched. Its width follows the words midway, while none show.
+     */
+    void relabel(PillText t, String label) {
+        if (label.equals(t.target != null ? t.target : t.getText().toString())) return;
+        ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
+        a.setDuration(160);
+        a.setInterpolator(LINEAR);
+        a.addUpdateListener(an -> {
+            float f = an.getAnimatedFraction();
+            if (f >= 0.5f && !label.contentEquals(t.getText())) t.setText(label);
+            t.words = Math.abs(1f - 2f * f);
+            t.tint();
+        });
+        a.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator x) {
+                if (t.relabel != a) return;  // a newer one took over
+                t.relabel = null;
+                t.target = null;
+                if (!label.contentEquals(t.getText())) t.setText(label);
+                t.words = 1f;
+                t.tint();
+            }
+        });
+        ValueAnimator was = t.relabel;
+        t.relabel = a;
+        t.target = label;
+        if (was != null) was.cancel();
+        a.start();
     }
 
     /**
@@ -1644,6 +2272,8 @@ public class DetailActivity extends Activity {
         // Room below for the focused poster's title, which drops in under it.
         Row row = new Row(u(40), u(12), u(14));
         List<ImageView> posters = new ArrayList<>();
+        // The posters still to be made (null where Search's copy is showing).
+        List<String> wanted = new ArrayList<>();
         for (String[] it : items) {
             LinearLayout tile = new LinearLayout(this);
             tile.setOrientation(LinearLayout.VERTICAL);
@@ -1658,7 +2288,11 @@ public class DetailActivity extends Activity {
             frame.setClipToOutline(true);
             ImageView poster = new ImageView(this);
             poster.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            poster.setAlpha(0f);
+            // One Search has already made (the same picture, at about this size) is shown at once.
+            Bitmap ready = it[3] == null ? null : SearchActivity.POSTERS.get(it[3]);
+            if (ready != null) poster.setImageBitmap(ready);
+            else poster.setAlpha(0f);
+            wanted.add(ready != null ? null : it[3]);
             frame.addView(poster, new FrameLayout.LayoutParams(-1, -1));
             posters.add(poster);
             tile.addView(frame, new LinearLayout.LayoutParams(posterW, u(195)));
@@ -1717,7 +2351,8 @@ public class DetailActivity extends Activity {
         // and a size above, as they're shown 1.1 times larger when focused.
         side.execute(() -> {
             for (int i = 0; i < items.size() && !gone(); i++) {
-                Bitmap bm = Suggestions.onGpu(Suggestions.image(this, items.get(i)[3], "", Math.round(posterW * 1.1f)));
+                if (wanted.get(i) == null) continue;
+                Bitmap bm = Suggestions.onGpu(Suggestions.image(this, wanted.get(i), "", Math.round(posterW * 1.1f)));
                 ImageView iv = posters.get(i);
                 if (bm != null) ui.post(() -> {
                     if (isDestroyed()) return;
