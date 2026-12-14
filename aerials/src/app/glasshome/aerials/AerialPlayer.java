@@ -149,6 +149,12 @@ final class AerialPlayer {
     long closedAt;
     int letGoAtOnce;
     /**
+     * When (uptime) a surface going or stop() let the players go before any close had begun, or
+     * 0; a new player clears it. The window can take its surfaces away before the close is
+     * reported, and the close's log line then says how long before it the players went.
+     */
+    long goneAt;
+    /**
      * dissolving: the next clip is dissolving in over the live one; skipping: Right has asked for
      * the next clip now; fadingOut: the live clip is fading to black, the next not being ready;
      * openerQueued: this session has set the next one's opener going (see keepOpener).
@@ -350,7 +356,13 @@ final class AerialPlayer {
      */
     void pause() {
         playing = false;
-        closedAt = SystemClock.uptimeMillis();
+        if (goneAt > 0) {
+            Log.i(TAG, "closed: the players had gone " + (SystemClock.uptimeMillis() - goneAt)
+                    + " ms before");
+            goneAt = 0;
+        } else {
+            closedAt = SystemClock.uptimeMillis();
+        }
         letGoAtOnce = 0;
         // Mid-dissolve both clips are on screen; otherwise only the live one is.
         boolean both = dissolving;
@@ -399,11 +411,14 @@ final class AerialPlayer {
             d.release();
         }
         live = null;
-        // After a close, the first of stop() and a surface going is when the rest went.
+        // After a close, the first of stop() and a surface going is when the rest went. Before
+        // one, pause() reports how long ago they went (see goneAt).
         if (closedAt > 0) {
             Log.i(TAG, "closed: " + letGoAtOnce + " player(s) let go at once, " + held + " more "
                     + (SystemClock.uptimeMillis() - closedAt) + " ms later");
             closedAt = 0;
+        } else if (held > 0) {
+            goneAt = SystemClock.uptimeMillis();
         }
     }
 
@@ -557,6 +572,7 @@ final class AerialPlayer {
     /** load(), for a given clip; head and tail are its opener on disk (see keepOpener). */
     void load(Deck d, Clip clip, boolean startNow, File head, File tail) {
         d.release();
+        goneAt = 0;
         MediaPlayer mp = new MediaPlayer();
         d.mp = mp;
         d.clip = clip;
