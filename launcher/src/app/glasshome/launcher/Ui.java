@@ -2,6 +2,7 @@ package app.glasshome.launcher;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.graphics.Point;
 import android.os.Build;
 import android.util.TypedValue;
@@ -17,21 +18,57 @@ import android.widget.TextView;
 public final class Ui {
     private Ui() { }
 
-    /** Display size in pixels for the window this context is shown on. */
-    static Point screen(Context c) {
+    /**
+     * The display size last measured, with the configuration it was measured under. Every size on
+     * every screen asks for it, so it's measured once and then only checked: a change of display
+     * mode, density or orientation is a new configuration, and that measures again.
+     */
+    private static final class Measured {
+        final int widthDp, heightDp, dpi, orientation, x, y;
+        final float unit;
+
+        Measured(Configuration cf, Point p) {
+            widthDp = cf.screenWidthDp;
+            heightDp = cf.screenHeightDp;
+            dpi = cf.densityDpi;
+            orientation = cf.orientation;
+            x = p.x;
+            y = p.y;
+            unit = Math.min(p.x / 960f, p.y / 540f);
+        }
+
+        boolean fits(Configuration cf) {
+            return widthDp == cf.screenWidthDp && heightDp == cf.screenHeightDp && dpi == cf.densityDpi
+                    && orientation == cf.orientation;
+        }
+    }
+
+    private static volatile Measured measured;
+
+    private static Measured measured(Context c) {
+        Configuration cf = c.getResources().getConfiguration();
+        Measured m = measured;
+        if (m != null && m.fits(cf)) return m;
         Point p = new Point();
         WindowManager wm = (WindowManager) c.getSystemService(Context.WINDOW_SERVICE);
         Display d = Build.VERSION.SDK_INT >= 30 && c instanceof Activity ? ((Activity) c).getDisplay() : wm.getDefaultDisplay();
         if (d == null) d = wm.getDefaultDisplay();
         d.getRealSize(p);
         if (p.x < p.y) p.set(p.y, p.x);  // TVs are landscape; guard against a transient portrait report
-        return p;
+        m = new Measured(cf, p);
+        measured = m;
+        return m;
+    }
+
+    /** Display size in pixels for the window this context is shown on (a copy: the caller may change it). */
+    static Point screen(Context c) {
+        Measured m = measured(c);
+        return new Point(m.x, m.y);
     }
 
     /** Pixels per design unit (1 unit = 1/960 of the screen width, capped by height for odd aspect ratios). */
     static float unit(Context c) {
-        Point p = screen(c);
-        return Math.min(p.x / 960f, p.y / 540f);
+        return measured(c).unit;
     }
 
     public static int px(Context c, float units) {

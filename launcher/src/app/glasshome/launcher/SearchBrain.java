@@ -221,10 +221,33 @@ final class SearchBrain {
             " (films|movies|shows|programmes|documentaries) $");
     static final String[] TENS = {"twenties", "thirties", "forties", "fifties", "sixties", "seventies", "eighties", "nineties"};
 
+    // The patterns below are compiled once: read() runs on every key pressed, and the matching
+    // further down on every title found.
+    /** Anything in a request but letters, digits, apostrophes and spaces. */
+    static final java.util.regex.Pattern NOT_SAID = java.util.regex.Pattern.compile("[^a-z0-9' ]");
+    static final java.util.regex.Pattern SPACES = java.util.regex.Pattern.compile("\\s+");
+    /** Words that only say what kind of "like" was asked for: no kind at all. */
+    static final java.util.regex.Pattern ANY_KIND = java.util.regex.Pattern.compile("something|anything|stuff|others?|titles?");
+    /** "the latest episode of", "season 2 of" at the start. */
+    static final java.util.regex.Pattern EPISODE_OF = java.util.regex.Pattern.compile(
+            "^ (?:the )?(?:(?:latest|newest|new|last|next|first) )?(?:episode|season|series)(?: \\d+)? of ");
+    /** "season 2", "series three", "part 1" anywhere. */
+    static final java.util.regex.Pattern SEASON = java.util.regex.Pattern.compile(
+            " (season|series|episode|part) (\\d+|one|two|three|four|five|six|seven|eight|nine|ten) ");
+    /** A kind at the end of the title a "like" is about ("slow horses series"). */
+    static final java.util.regex.Pattern LIKE_KIND = java.util.regex.Pattern.compile(
+            " (film|movie|show|series|tv series|tv show|programme)$");
+    /** A kind before a title ("the film dune"). */
+    static final java.util.regex.Pattern KIND_LEAD = java.util.regex.Pattern.compile(
+            "^(?:the )?(film|movie|show|series|tv show|programme|documentary) (.+)$");
+    /** A kind after a title ("dune film"). */
+    static final java.util.regex.Pattern KIND_TAIL = java.util.regex.Pattern.compile(
+            "^(.+?) (film|movie|show|series|tv series|tv show|programme)$");
+
     static Query read(String raw) {
         Query q = new Query();
-        String s = " " + unaccent(raw).toLowerCase(Locale.UK).replace("&", " and ").replace("+", " plus ")
-                .replaceAll("[^a-z0-9' ]", " ").replace("'", "").replaceAll("\\s+", " ").trim() + " ";
+        String s = unaccent(raw).toLowerCase(Locale.UK).replace("&", " and ").replace("+", " plus ");
+        s = " " + SPACES.matcher(NOT_SAID.matcher(s).replaceAll(" ").replace("'", "")).replaceAll(" ").trim() + " ";
         // Spoken filler at the start, as many as there are ("can you please show me ..."), but not the
         // "something" of "something like Slow Horses".
         String said = s;
@@ -248,7 +271,7 @@ final class SearchBrain {
         if (like.find()) {
             q.like = true;
             String k = like.group(1);
-            if (k != null && !k.matches("something|anything|stuff|others?|titles?")) {
+            if (k != null && !ANY_KIND.matcher(k).matches()) {
                 q.type = k.startsWith("documentar") ? null : kind(k);
                 if (k.startsWith("documentar")) q.genres.add(genre("documentaries"));
             }
@@ -272,8 +295,8 @@ final class SearchBrain {
             if (q.service != null) break;
         }
         // "the latest episode of", "season 2", "series 3 episode 4": the programme is the search.
-        s = s.replaceAll("^ (?:the )?(?:(?:latest|newest|new|last|next|first) )?(?:episode|season|series)(?: \\d+)? of ", " ");
-        s = s.replaceAll(" (season|series|episode|part) (\\d+|one|two|three|four|five|six|seven|eight|nine|ten) ", " ");
+        s = EPISODE_OF.matcher(s).replaceAll(" ");
+        s = SEASON.matcher(s).replaceAll(" ");
         // A year: "dune 2021", "dune from 2021", "the 2021 dune". Kept in titleYear for titles that
         // have it in their name (Blade Runner 2049).
         java.util.regex.Matcher y = YEAR.matcher(s);
@@ -301,7 +324,7 @@ final class SearchBrain {
             s = s.substring(0, d.start()) + " " + s.substring(d.end());
         }
         if (q.like) {
-            q.text = s.trim().replaceAll(" (film|movie|show|series|tv series|tv show|programme)$", "");
+            q.text = LIKE_KIND.matcher(s.trim()).replaceAll("");
             return q;
         }
         // People: "films with Tom Hardy", "comedies starring Will Ferrell", "directed by Greta Gerwig";
@@ -359,10 +382,8 @@ final class SearchBrain {
             q.yearMin = q.yearMax = 0;
             q.decade = null;
             String t = withDecade.trim();
-            java.util.regex.Matcher lead = java.util.regex.Pattern.compile(
-                    "^(?:the )?(film|movie|show|series|tv show|programme|documentary) (.+)$").matcher(t);
-            java.util.regex.Matcher tail = java.util.regex.Pattern.compile(
-                    "^(.+?) (film|movie|show|series|tv series|tv show|programme)$").matcher(t);
+            java.util.regex.Matcher lead = KIND_LEAD.matcher(t);
+            java.util.regex.Matcher tail = KIND_TAIL.matcher(t);
             if (lead.find()) {
                 q.type = kind(lead.group(1));
                 t = lead.group(2);
@@ -439,14 +460,25 @@ final class SearchBrain {
     volatile Set<String> recent = Collections.emptySet();
     /**
      * Lookups that run beside a search: people, related titles, typo retries, subjects. Its threads
-     * go after half a minute unused, so Home's process doesn't keep them.
+     * go after half a minute unused, so Home's process doesn't keep them, and run at background
+     * priority, so reading answers never takes the processor from the keyboard and the shelves
+     * being drawn.
      */
     static final ExecutorService POOL;
 
     static {
-        ThreadPoolExecutor pool = new ThreadPoolExecutor(6, 6, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(6, 6, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>(),
+                background("search"));
         pool.allowCoreThreadTimeOut(true);
         POOL = pool;
+    }
+
+    /** Threads that run at background priority, as the title page's lookups do. */
+    static java.util.concurrent.ThreadFactory background(String name) {
+        return job -> new Thread(() -> {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            job.run();
+        }, name);
     }
 
     SearchBrain(Context c) {
@@ -463,8 +495,7 @@ final class SearchBrain {
         if (m != null) return m;
         synchronized (this) {
             if (mine == null) {
-                List<Suggestions.Provider> found = new ArrayList<>();
-                for (Suggestions.Provider p : Suggestions.PROVIDERS) if (Suggestions.installed(c, p.pkg)) found.add(p);
+                List<Suggestions.Provider> found = new ArrayList<>(installedServices(c));
                 if (found.isEmpty()) {
                     java.util.Set<String> chosen = Suggestions.providers(c);
                     for (Suggestions.Provider p : Suggestions.PROVIDERS) if (chosen.contains(String.valueOf(p.id))) found.add(p);
@@ -474,6 +505,39 @@ final class SearchBrain {
             }
             return mine;
         }
+    }
+
+    /**
+     * The services whose apps are on this TV, found once for Home's whole process (Search and every
+     * title page) and found again only after an app has been installed, updated or removed, which
+     * the package manager counts.
+     */
+    private static List<Suggestions.Provider> installed;
+    private static int installedAt;
+
+    static synchronized List<Suggestions.Provider> installedServices(Context c) {
+        boolean again = installed == null;
+        int at = installedAt;
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            try {
+                android.content.pm.ChangedPackages changed = c.getPackageManager().getChangedPackages(installedAt);
+                if (changed != null) {
+                    at = changed.getSequenceNumber();
+                    again = true;
+                }
+            } catch (RuntimeException e) {
+                again = true;  // can't tell: look
+            }
+        } else {
+            again = true;  // no change count before Android 8: look each time, as before
+        }
+        if (again) {
+            List<Suggestions.Provider> found = new ArrayList<>();
+            for (Suggestions.Provider p : Suggestions.PROVIDERS) if (Suggestions.installed(c, p.pkg)) found.add(p);
+            installed = Collections.unmodifiableList(found);
+            installedAt = at;
+        }
+        return installed;
     }
 
     /**
@@ -537,7 +601,7 @@ final class SearchBrain {
             pq.decade = q.decade;
             Person p = null;
             try {
-                p = people(pq);
+                p = people(pq, stale);
             } catch (Exception ignored) {
                 // not a name we can look up: the subject, then
             }
@@ -557,7 +621,7 @@ final class SearchBrain {
         // The title search and the people search run side by side.
         Query fq = q;
         Future<Person> people = q.text.length() >= 4 && Suggestions.hasToken(c)
-                && (q.text.contains(" ") || q.text.length() >= 5 || q.person) ? POOL.submit(() -> people(fq)) : null;
+                && (q.text.contains(" ") || q.text.length() >= 5 || q.person) ? POOL.submit(() -> people(fq, stale)) : null;
         // The filler taken off the front may have been the title's own first word (Search Party,
         // Hey Duggee, Start Up): the words as they were are looked up too, beside it.
         Query whole = q.lead.isEmpty() || q.person ? null : plain(q.lead + " " + q.text);
@@ -608,6 +672,8 @@ final class SearchBrain {
             } catch (Exception ignored) {
                 // no people this time
             }
+            // Typed past meanwhile: no person came of it, so nothing more is asked for.
+            if (stale.getAsBoolean()) return out;
         }
         if (q.person && (cast == null || cast.isEmpty())) {
             // "Gone with the Wind" read as a person: it's a title after all.
@@ -848,13 +914,16 @@ final class SearchBrain {
                 : w.endsWith("s") && !w.endsWith("ss") && w.length() > 3 ? w.substring(0, w.length() - 1) : w;
     }
 
+    /** Words that go in capitals in a heading. */
+    static final java.util.regex.Pattern CAPITALS = java.util.regex.Pattern.compile("ww[12i]+|ii|uk|us|usa|nyc|la|fbi|cia|ai");
+
     static String titleCase(String s) {
         StringBuilder b = new StringBuilder();
         for (String w : s.split(" ")) {
             if (w.isEmpty()) continue;
             if (b.length() > 0) b.append(' ');
             if (b.length() > 0 && SMALL.contains(w)) b.append(w);
-            else if (w.matches("ww[12i]+|ii|uk|us|usa|nyc|la|fbi|cia|ai")) b.append(w.toUpperCase(Locale.UK));
+            else if (CAPITALS.matcher(w).matches()) b.append(w.toUpperCase(Locale.UK));
             else b.append(Character.toUpperCase(w.charAt(0))).append(w.substring(1));
         }
         return b.toString();
@@ -991,10 +1060,13 @@ final class SearchBrain {
         if (q.type != null) filter.put("objectTypes", new JSONArray().put(q.type.equals("tv") ? "SHOW" : "MOVIE"));
         if (q.service != null) filter.put("packages", packages(q.service));
         JSONArray edges = popular(filter, 40, "POPULAR");
+        // Typed past while it was asked: the answer isn't read.
+        if (stale.getAsBoolean()) return new ArrayList<>();
         // On that service there's nothing by that name: look everywhere.
         if (edges.length() == 0 && q.service != null) {
             filter.remove("packages");
             edges = popular(filter, 40, "POPULAR");
+            if (stale.getAsBoolean()) return new ArrayList<>();
         }
         List<Suggestions.Provider> on = mine();
         List<Result> found = new ArrayList<>();
@@ -1036,6 +1108,7 @@ final class SearchBrain {
                 } catch (Exception e) {
                     continue;
                 }
+                if (stale.getAsBoolean()) return new ArrayList<>();
                 for (int i = 0; i < more.length(); i++) {
                     Result r = parse(more.getJSONObject(i).getJSONObject("node"), on);
                     if (matchScore(q.text, r.title) >= 60) merge(found, r);
@@ -1048,6 +1121,7 @@ final class SearchBrain {
             } catch (Exception ignored) {
                 // JustWatch's whole-word matches alone, then
             }
+            if (stale.getAsBoolean()) return new ArrayList<>();
         }
         return rank(q, found, recent);
     }
@@ -1059,8 +1133,10 @@ final class SearchBrain {
      */
     List<Result> completions(Query q, BooleanSupplier stale) throws Exception {
         String typed = q.text.trim().toLowerCase(Locale.UK);
-        JSONArray d = Suggestions.fetch("https://v3.sg.media-imdb.com/suggestion/x/"
-                + enc(typed).replace("+", "%20") + ".json?includeVideos=0").optJSONArray("d");
+        JSONObject suggested = Suggestions.fetch("https://v3.sg.media-imdb.com/suggestion/x/"
+                + enc(typed).replace("+", "%20") + ".json?includeVideos=0");
+        if (stale.getAsBoolean()) return new ArrayList<>();
+        JSONArray d = suggested.optJSONArray("d");
         List<Future<Result>> looks = new ArrayList<>();
         for (int i = 0; d != null && i < d.length() && looks.size() < 6 && !stale.getAsBoolean(); i++) {
             JSONObject s = d.getJSONObject(i);
@@ -1091,6 +1167,7 @@ final class SearchBrain {
                 .put("objectTypes", new JSONArray().put(tv ? "SHOW" : "MOVIE"));
         if (service != null) filter.put("packages", packages(service));
         JSONArray edges = popular(filter, 10, "POPULAR");
+        if (stale.getAsBoolean()) return null;
         for (int i = 0; i < edges.length(); i++) {
             Result r = parse(edges.getJSONObject(i).getJSONObject("node"), mine());
             int ry = Suggestions.parseInt(r.year == null ? "" : r.year);
@@ -1120,6 +1197,9 @@ final class SearchBrain {
         }
         out.add(r);
     }
+
+    /** Where it's from at the end of a name run together ("theofficeus"). */
+    static final java.util.regex.Pattern WHERE_FROM = java.util.regex.Pattern.compile("(uk|us|usa)$");
 
     /**
      * Search results as a UK viewer would want them. Each title is scored on how well its name
@@ -1153,7 +1233,7 @@ final class SearchBrain {
             boolean saysUK = (" " + norm(r.raw.isEmpty() ? r.title : r.raw) + " ").contains(" uk ");
             sc += saysUK ? 8 : r.countries.size() == 1 && r.countries.contains("GB") ? 6 : r.countries.contains("GB") ? 3 : 0;
             // Exactly as typed, small words and all ("The Traitors", not "Traitors").
-            if (literal(r.title).replaceAll("(uk|us|usa)$", "").equals(literal(q.text))) sc += 5;
+            if (WHERE_FROM.matcher(literal(r.title)).replaceAll("").equals(literal(q.text))) sc += 5;
             if (q.service != null) sc += r.on(q.service.id) ? 25 : -10;
             int ry = Suggestions.parseInt(r.year == null ? "" : r.year);
             if (q.year > 0 && !named) {
@@ -1201,7 +1281,7 @@ final class SearchBrain {
             List<Result> named = new ArrayList<>();
             String typed = literal(q.text);
             for (Result r : kept) {
-                if (popular(r) && literal(r.title).replaceAll("(uk|us|usa)$", "").equals(typed)) named.add(r);
+                if (popular(r) && WHERE_FROM.matcher(literal(r.title)).replaceAll("").equals(typed)) named.add(r);
             }
             if (named.isEmpty()) {
                 double bestMatch = match.get(kept.get(0));
@@ -1335,16 +1415,30 @@ final class SearchBrain {
      * its audience also liked (2001 and Fight Club beside Gladiator), so each is scored on the
      * genres it shares and, with a TMDB key, on being among TMDB's recommendations for it, and the
      * loose ones go. Western, watchable here and well known, like every result.
+     *
+     * The answer is kept for ten minutes (SIMILAR), so a title opened from Search shows the
+     * related titles Search has just found for it at once, without asking again.
      */
+    @SuppressWarnings("unchecked")
     List<Result> similar(Result to, BooleanSupplier stale) {
         List<Result> out = new ArrayList<>();
         if (to == null || to.id == null || stale.getAsBoolean()) return out;
-        boolean tv = "tv".equals(to.type);
+        String key = to.id + " " + to.type;
+        Object[] kept = SIMILAR.get(key);
+        if (kept != null && android.os.SystemClock.elapsedRealtime() - (Long) kept[0] < 10 * 60_000L) {
+            return new ArrayList<>((List<Result>) kept[1]);
+        }
+        boolean tv = "tv".equals(to.type), token = Suggestions.hasToken(c);
+        // Kept only when nothing was missing from it: TMDB's view whenever it could be had (not a
+        // page that didn't know the title's TMDB id), and every title looked up for it.
+        boolean whole = to.tmdbId > 0 || !token;
         // TMDB's recommendations, best first, asked for alongside: {tmdb id, name}.
-        Future<List<String[]>> recs = to.tmdbId > 0 && Suggestions.hasToken(c) ? LOOKUPS.submit(() -> {
+        Future<List<String[]>> recs = to.tmdbId > 0 && token ? LOOKUPS.submit(() -> {
             List<String[]> l = new ArrayList<>();
-            JSONArray a = Suggestions.get(c, "/" + (tv ? "tv" : "movie") + "/" + to.tmdbId
-                    + "/recommendations?language=en-GB").optJSONArray("results");
+            JSONObject got = Suggestions.get(c, "/" + (tv ? "tv" : "movie") + "/" + to.tmdbId
+                    + "/recommendations?language=en-GB");
+            if (stale.getAsBoolean()) return l;
+            JSONArray a = got.optJSONArray("results");
             for (int i = 0; a != null && i < a.length(); i++) {
                 JSONObject o = a.getJSONObject(i);
                 l.add(new String[]{String.valueOf(o.optInt("id")), o.optString(tv ? "name" : "title")});
@@ -1355,6 +1449,8 @@ final class SearchBrain {
             JSONObject vars = new JSONObject().put("id", to.id).put("country", "GB").put("language", "en");
             JSONObject res = Suggestions.post("https://apis.justwatch.com/graphql",
                     new JSONObject().put("query", JW_SIMILAR).put("variables", vars).toString());
+            // Typed past (or the page closed) while it was asked: the answer isn't read.
+            if (stale.getAsBoolean()) return out;
             JSONObject node = res.getJSONObject("data").getJSONObject("node");
             List<String> genres = new ArrayList<>(to.genres);
             JSONArray own = node.optJSONObject("content") == null ? null : node.getJSONObject("content").optJSONArray("genres");
@@ -1365,8 +1461,9 @@ final class SearchBrain {
             try {
                 if (recs != null) rec = recs.get(3, TimeUnit.SECONDS);
             } catch (Exception e) {
-                // without TMDB's view: genres alone
+                whole = false;  // without TMDB's view: genres alone
             }
+            if (stale.getAsBoolean()) return out;
             List<Integer> liked = new ArrayList<>();
             for (String[] x : rec) liked.add(Suggestions.parseInt(x[0]));
             List<Result> found = new ArrayList<>();
@@ -1387,7 +1484,7 @@ final class SearchBrain {
                 int id = liked.get(k);
                 String name = rec.get(k)[1];
                 if (id <= 0 || id == to.tmdbId || have.contains(id) || name.isEmpty()) continue;
-                more.add(LOOKUPS.submit(() -> byTmdb(name, id, to.type)));
+                more.add(LOOKUPS.submit(() -> byTmdb(name, id, to.type, stale)));
             }
             long until = System.currentTimeMillis() + 2500;
             for (Future<Result> f : more) {
@@ -1396,6 +1493,7 @@ final class SearchBrain {
                     if (r != null) found.add(r);
                 } catch (Exception e) {
                     f.cancel(true);
+                    whole = false;
                 }
             }
             Map<Result, Double> score = new HashMap<>();
@@ -1417,6 +1515,9 @@ final class SearchBrain {
             }
             out.sort((a, b) -> Double.compare(score.get(b), score.get(a)));
             if (out.size() > MAX) out.subList(MAX, out.size()).clear();
+            if (whole && !stale.getAsBoolean()) {
+                SIMILAR.put(key, new Object[]{android.os.SystemClock.elapsedRealtime(), new ArrayList<>(out)});
+            }
         } catch (Exception ignored) {
             // no suggestions this time
         }
@@ -1432,11 +1533,19 @@ final class SearchBrain {
         return western(r) && (!r.offers.isEmpty() || r.rentBuy) && popular(r) && alike(kind, r);
     }
 
-    /** A title TMDB knows by id, found on JustWatch by its name: null if it isn't there. */
-    Result byTmdb(String name, int tmdbId, String type) throws Exception {
+    /**
+     * Titles like each title asked about lately (similar), by its JustWatch id and kind:
+     * {when, titles}. Good for ten minutes.
+     */
+    static final android.util.LruCache<String, Object[]> SIMILAR = new android.util.LruCache<>(16);
+
+    /** A title TMDB knows by id, found on JustWatch by its name: null if it isn't there (or no longer wanted). */
+    Result byTmdb(String name, int tmdbId, String type, BooleanSupplier stale) throws Exception {
+        if (stale.getAsBoolean()) return null;
         JSONObject filter = new JSONObject().put("searchQuery", name)
                 .put("objectTypes", new JSONArray().put("tv".equals(type) ? "SHOW" : "MOVIE"));
         JSONArray edges = popular(filter, 5, "POPULAR");
+        if (stale.getAsBoolean()) return null;
         for (int i = 0; i < edges.length(); i++) {
             Result r = parse(edges.getJSONObject(i).getJSONObject("node"), mine());
             if (r.tmdbId == tmdbId) return r;
@@ -1446,12 +1555,13 @@ final class SearchBrain {
 
     /**
      * Lookups made from inside another (similar runs on POOL): a pool of their own, so they never
-     * wait behind the lookup that's waiting for them.
+     * wait behind the lookup that's waiting for them. At background priority, like POOL.
      */
     static final ExecutorService LOOKUPS;
 
     static {
-        ThreadPoolExecutor pool = new ThreadPoolExecutor(8, 8, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(8, 8, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>(),
+                background("search lookup"));
         pool.allowCoreThreadTimeOut(true);
         LOOKUPS = pool;
     }
@@ -1511,12 +1621,20 @@ final class SearchBrain {
         List<Result> works;
     }
 
+    /** Credits that aren't a part played: appearing as themselves, narrating, presenting. */
+    static final java.util.regex.Pattern NOT_A_PART = java.util.regex.Pattern.compile(
+            "(?i).*(self|himself|herself|narrator|host|presenter|guest).*");
+    /** The month and day of a date, after its year. */
+    static final java.util.regex.Pattern AFTER_YEAR = java.util.regex.Pattern.compile("-.*");
+
     /**
      * An actor's or director's films and series (TMDB), best known first: a person is recognised
      * when the whole name matches someone well known, or when it was asked for ("films with ...").
+     * A search that's been typed past (stale) stops as each answer comes, before reading it.
      */
-    Person people(Query q) throws Exception {
+    Person people(Query q, BooleanSupplier stale) throws Exception {
         JSONObject r = Suggestions.get(c, "/search/person?query=" + enc(q.text) + "&include_adult=false&language=en-GB");
+        if (stale.getAsBoolean()) return null;
         JSONArray a = r.optJSONArray("results");
         if (a == null || a.length() == 0) return null;
         JSONObject p = a.getJSONObject(0);
@@ -1528,6 +1646,7 @@ final class SearchBrain {
         String dept = p.optString("known_for_department");
         boolean directs = q.directed != null ? q.directed : "Directing".equals(dept) || "Writing".equals(dept);
         JSONObject credits = Suggestions.get(c, "/person/" + p.optInt("id") + "/combined_credits?language=en-GB");
+        if (stale.getAsBoolean()) return null;
         JSONArray list = credits.optJSONArray(directs ? "crew" : "cast");
         int thisYear = Calendar.getInstance().get(Calendar.YEAR);
         List<JSONObject> works = new ArrayList<>();
@@ -1536,7 +1655,7 @@ final class SearchBrain {
             JSONObject w = list.getJSONObject(i);
             if (directs && !"Director".equals(w.optString("job")) && !"Creator".equals(w.optString("job"))) continue;
             String role = w.optString("character", "");
-            if (role.matches("(?i).*(self|himself|herself|narrator|host|presenter|guest).*")) continue;
+            if (NOT_A_PART.matcher(role).matches()) continue;
             JSONArray gids = w.optJSONArray("genre_ids");
             boolean talk = false;
             for (int k = 0; gids != null && k < gids.length(); k++) talk |= gids.optInt(k) == 10767 || gids.optInt(k) == 10763;
@@ -1546,7 +1665,7 @@ final class SearchBrain {
             // A guest spot in a series or a cameo in a film isn't what they're known for.
             if (!directs && ("tv".equals(type) ? w.optInt("episode_count", 99) < 6 : w.optInt("order", 0) > 15)) continue;
             if (!genresMatch(q.genres, gids, "tv".equals(type))) continue;
-            int y = Suggestions.parseInt(w.optString("tv".equals(type) ? "first_air_date" : "release_date", "").replaceAll("-.*", ""));
+            int y = Suggestions.parseInt(AFTER_YEAR.matcher(w.optString("tv".equals(type) ? "first_air_date" : "release_date", "")).replaceAll(""));
             if (q.yearMin > 0 && (y < q.yearMin || y > q.yearMax) || q.fresh && y < thisYear - 3) continue;
             if (!seen.add(w.optInt("id"))) continue;
             works.add(w);
@@ -1615,6 +1734,7 @@ final class SearchBrain {
         boolean tv = "tv".equals(w.optString("media_type"));
         res.type = tv ? "tv" : "movie";
         res.title = Suggestions.cleanTitle(w.optString(tv ? "name" : "title"));
+        keyWords(res.title);  // worked out here, off the screen's thread: matching it later is a lookup
         String date = w.optString(tv ? "first_air_date" : "release_date", "");
         res.year = date.length() >= 4 ? date.substring(0, 4) : "";
         res.tmdbId = w.optInt("id");
@@ -1655,6 +1775,7 @@ final class SearchBrain {
         Result r = new Result();
         r.raw = ct.optString("title");
         r.title = Suggestions.cleanTitle(r.raw);
+        keyWords(r.title);  // worked out here, off the screen's thread: matching it later is a lookup
         r.id = n.optString("id");
         JSONArray bds = ct.optJSONArray("backdrops");
         if (bds != null && bds.length() > 0) {
@@ -1744,26 +1865,77 @@ final class SearchBrain {
         for (int i = 0; i < n.length; i++) NUMBERS.put(n[i], String.valueOf(i));
     }
 
+    static final java.util.regex.Pattern NOT_LETTER = java.util.regex.Pattern.compile("[^a-z0-9]");
+    /** The accents NFD splits off a letter. */
+    static final java.util.regex.Pattern MARKS = java.util.regex.Pattern.compile("\\p{M}+");
+
     static String literal(String s) {
-        return unaccent(s).toLowerCase(Locale.UK).replaceAll("[^a-z0-9]", "");
+        return NOT_LETTER.matcher(unaccent(s).toLowerCase(Locale.UK)).replaceAll("");
     }
 
     /** Accents taken off ("Pokémon" is "Pokemon", "Amélie" "Amelie"), so a letter with one is still that letter. */
     static String unaccent(String s) {
         for (int i = 0; i < s.length(); i++) {
-            if (s.charAt(i) >= 0x80) return java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).replaceAll("\\p{M}+", "");
+            if (s.charAt(i) >= 0x80) return MARKS.matcher(java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD)).replaceAll("");
         }
         return s;  // plain letters already: most titles, and no work
     }
 
+    /**
+     * Answers already worked out for a name (norm, keyWords), so the same names aren't worked out
+     * again and again: a search compares every title it finds many times over (merging, ranking),
+     * and the screen compares them once more as it lays the shelves out. Read from any thread
+     * without waiting on another; it holds up to twice its limit, the older half dropped at once.
+     */
+    static final class Memo<V> {
+        private final int limit;
+        private volatile Map<String, V> recent = new java.util.concurrent.ConcurrentHashMap<>();
+        private volatile Map<String, V> older = new java.util.concurrent.ConcurrentHashMap<>();
+
+        Memo(int limit) {
+            this.limit = limit;
+        }
+
+        V get(String k) {
+            V v = recent.get(k);
+            if (v == null) {
+                v = older.get(k);
+                if (v != null) put(k, v);  // still in use: kept
+            }
+            return v;
+        }
+
+        void put(String k, V v) {
+            Map<String, V> now = recent;
+            now.put(k, v);
+            if (now.size() < limit) return;
+            synchronized (this) {
+                if (recent != now) return;
+                older = now;
+                recent = new java.util.concurrent.ConcurrentHashMap<>();
+            }
+        }
+    }
+
+    static final Memo<String> NORMED = new Memo<>(256);
+    static final Memo<List<String>> KEY_WORDS = new Memo<>(256);
+
+    /**
+     * The words of a name that matter for matching it: no small words, and UK/US spellings and
+     * numbers written one way. The list is shared (Memo), so it's never to be changed.
+     */
     static List<String> keyWords(String s) {
+        List<String> kept = KEY_WORDS.get(s);
+        if (kept != null) return kept;
         List<String> out = new ArrayList<>();
         for (String w : norm(s).split(" ")) {
             if (w.isEmpty() || SMALL.contains(w)) continue;
             out.add(fold(NUMBERS.containsKey(w) ? NUMBERS.get(w) : w));
         }
         if (out.isEmpty()) for (String w : norm(s).split(" ")) if (!w.isEmpty()) out.add(fold(w));
-        return out;
+        kept = Collections.unmodifiableList(out);
+        KEY_WORDS.put(s, kept);
+        return kept;
     }
 
     /**
@@ -1872,6 +2044,7 @@ final class SearchBrain {
     static final Set<String> SEQUEL_WORDS = new HashSet<>(Arrays.asList(
             "ii", "iii", "iv", "v", "vi", "part", "chapter", "returns", "reloaded", "revolutions", "rises",
             "resurrection", "forever", "again", "begins", "legacy", "reborn", "redemption"));
+    static final java.util.regex.Pattern DIGITS = java.util.regex.Pattern.compile("\\d+");
 
     /**
      * r carries on from meant: its name starts with meant's and goes on as sequels and spin-offs do,
@@ -1881,7 +2054,7 @@ final class SearchBrain {
         List<String> mw = keyWords(meant.title), rw = keyWords(r.title);
         if (rw.size() <= mw.size() || !rw.subList(0, mw.size()).equals(mw)) return false;
         String next = rw.get(mw.size());
-        if (next.matches("\\d+") || SEQUEL_WORDS.contains(next)) return true;
+        if (DIGITS.matcher(next).matches() || SEQUEL_WORDS.contains(next)) return true;
         String name = r.raw.isEmpty() ? r.title : r.raw;
         int colon = name.indexOf(':');
         return colon > 0 && norm(name.substring(0, colon)).equals(norm(meant.title));
@@ -1924,10 +2097,18 @@ final class SearchBrain {
         return false;
     }
 
+    static final java.util.regex.Pattern YEAR_IN_BRACKETS = java.util.regex.Pattern.compile("\\(\\d{4}\\)");
+    static final java.util.regex.Pattern APOSTROPHES = java.util.regex.Pattern.compile("['\u2019]");
+    static final java.util.regex.Pattern NOT_WORD = java.util.regex.Pattern.compile("[^a-z0-9 ]");
+
     /** Lower case, no accents or punctuation, a leading "the" and trailing year dropped: for matching titles. */
     static String norm(String t) {
-        String s = unaccent(t).toLowerCase(Locale.UK).replaceAll("\\(\\d{4}\\)", " ").replace("&", " and ").replaceAll("['\u2019]", "")
-                .replaceAll("[^a-z0-9 ]", " ").replaceAll("\\s+", " ").trim();
-        return s.startsWith("the ") ? s.substring(4) : s;
+        String n = NORMED.get(t);
+        if (n != null) return n;
+        String s = YEAR_IN_BRACKETS.matcher(unaccent(t).toLowerCase(Locale.UK)).replaceAll(" ").replace("&", " and ");
+        s = SPACES.matcher(NOT_WORD.matcher(APOSTROPHES.matcher(s).replaceAll("")).replaceAll(" ")).replaceAll(" ").trim();
+        n = s.startsWith("the ") ? s.substring(4) : s;
+        NORMED.put(t, n);
+        return n;
     }
 }
