@@ -55,7 +55,10 @@ final class Jellyfin {
     }
 
     static void disconnect(Context c) {
-        prefs(c).edit().remove(K_TOKEN).remove(K_USER).remove(K_SYNCED).remove(K_TRIED).remove(K_REJECTED).apply();
+        // The last full download's time goes too: the next account's list is downloaded whole,
+        // never taken as unchanged because two counts happened to match.
+        prefs(c).edit().remove(K_TOKEN).remove(K_USER).remove(K_SYNCED).remove(K_TRIED).remove(K_REJECTED)
+                .remove(K_INDEXED).apply();
         file(c).delete();
     }
 
@@ -520,8 +523,11 @@ final class Jellyfin {
             k.series = series && o != null;
             if (o == null) {
                 // The title itself: a film; a series with nothing to play, or one the page took
-                // for a film. Only an answer here of "no such item" makes it gone.
-                JSONObject it = call(c, "GET", "/Users/" + u + "/Items/" + item, null);
+                // for a film. Only an answer here of "no such item" makes it gone. Asked by the
+                // server's current address for one item, not the older per-user one: a server
+                // that has dropped the older address would answer "not found" for every title,
+                // and every title would lose its button.
+                JSONObject it = call(c, "GET", "/Items/" + item + "?userId=" + u, null);
                 k.series = "Series".equals(text(it, "Type"));
                 o = !k.series ? it : series ? null : nextEpisode(c, u, item);
                 if (o == null) return k;
