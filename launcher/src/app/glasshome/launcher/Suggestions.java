@@ -105,10 +105,13 @@ final class Suggestions {
         /** The title on TMDB, for its full-size artwork (not saved). */
         int tmdbId;
 
+        /** Bumped when the way a logo is chosen changes, so saved choices are made again. */
+        static final int LOGO_V = 2;
+
         JSONObject toJson() throws Exception {
             return new JSONObject().put("id", id).put("providerId", providerId).put("type", type)
                     .put("title", title).put("overview", overview).put("backdrop", backdrop)
-                    .put("logo", logo == null ? "" : logo).put("year", year).put("genres", genres).put("rating", rating)
+                    .put("logo", logo == null ? "" : logo).put("logoV", LOGO_V).put("year", year).put("genres", genres).put("rating", rating)
                     .put("link", link);
         }
 
@@ -121,7 +124,8 @@ final class Suggestions {
             i.overview = o.optString("overview");
             i.backdrop = o.optString("backdrop");
             i.logo = o.optString("logo");
-            if (i.logo.isEmpty()) i.logo = null;
+            // Saved before logos were checked for channel taglines: chosen again.
+            if (i.logo.isEmpty() || o.optInt("logoV") < LOGO_V) i.logo = null;
             i.year = o.optString("year");
             i.genres = o.optString("genres");
             i.rating = o.optDouble("rating", 0);
@@ -617,7 +621,7 @@ final class Suggestions {
             try {
                 JSONArray logos = get(c, "/" + it.type + "/" + it.id + "/images?include_image_language=en,null")
                         .optJSONArray("logos");
-                it.logo = bestLogo(logos);
+                it.logo = bestLogo(c, logos);
             } catch (Exception e) {
                 it.logo = "";
             }
@@ -715,7 +719,7 @@ final class Suggestions {
                 }
             }
             if (best != null && !best.isEmpty()) art[0] = "https://image.tmdb.org/t/p/original" + best;
-            String logo = bestLogo(r.optJSONArray("logos"));
+            String logo = bestLogo(c, r.optJSONArray("logos"));
             if (!logo.isEmpty()) art[1] = "https://image.tmdb.org/t/p/w500" + logo;
             ART.put(key, art.clone());
         } catch (Exception e) {
@@ -737,20 +741,82 @@ final class Suggestions {
      * The English title logo, else the best liked. Only PNGs: TMDB also has SVG logos, which
      * Android can't open, so they'd leave the title with no logo at all.
      */
-    static String bestLogo(JSONArray logos) {
-        String best = "";
-        double bestScore = -1;
+    /**
+     * The title's logo: English first, then the best liked, skipping any that carry a channel's
+     * tagline ("britbox original", "a Netflix series"...) when a clean one exists, since the badge
+     * and Open button may name another service (an iPlayer show must never say BritBox). TMDB
+     * doesn't say which logos are branded, so the top few are looked at (see brandLine).
+     */
+    static String bestLogo(Context c, JSONArray logos) {
+        List<JSONObject> list = new ArrayList<>();
         for (int i = 0; logos != null && i < logos.length(); i++) {
             JSONObject l = logos.optJSONObject(i);
-            String path = l == null ? "" : l.optString("file_path");
-            if (!path.endsWith(".png")) continue;
-            double score = ("en".equals(l.optString("iso_639_1")) ? 100 : 0) + l.optDouble("vote_average", 0);
-            if (score > bestScore) {
-                bestScore = score;
-                best = path;
+            if (l != null && l.optString("file_path").endsWith(".png")) list.add(l);
+        }
+        list.sort((a, b) -> Double.compare(logoScore(b), logoScore(a)));
+        if (list.isEmpty()) return "";
+        for (int i = 0; i < Math.min(4, list.size()); i++) {
+            String path = list.get(i).optString("file_path");
+            try {
+                File f = download(c, path, "w500");  // the size the carousel opens it at
+                if (f != null && !brandLine(f)) return path;
+            } catch (Exception e) {
+                return path;  // can't look at it: take it as it is
             }
         }
-        return best;
+        return list.get(0).optString("file_path");  // all branded: the best liked one
+    }
+
+    static double logoScore(JSONObject l) {
+        return ("en".equals(l.optString("iso_639_1")) ? 100 : 0) + l.optDouble("vote_average", 0);
+    }
+
+    /**
+     * True when the logo has a thin, short line of its own above or below the title, set apart by
+     * clear space: a channel tagline like "britbox original". A stacked title's small word ("THE"
+     * over "BUCCANEERS") is far taller than that, so it passes.
+     */
+    static boolean brandLine(File f) {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inSampleSize = 2;
+        Bitmap b = BitmapFactory.decodeFile(f.getPath(), o);
+        if (b == null) return false;
+        try {
+            int w = b.getWidth(), h = b.getHeight();
+            int[] row = new int[w];
+            List<int[]> bands = new ArrayList<>();  // {top, bottom, left, right}
+            int[] cur = null;
+            int join = Math.max(2, Math.round(h * 0.03f));
+            for (int y = 0; y < h; y++) {
+                b.getPixels(row, 0, w, 0, y, w, 1);
+                int l = -1, r = -1;
+                for (int x = 0; x < w; x++) {
+                    if ((row[x] >>> 24) > 40) {
+                        if (l < 0) l = x;
+                        r = x;
+                    }
+                }
+                if (l < 0) continue;
+                if (cur != null && y - cur[1] - 1 <= join) {
+                    cur[1] = y;
+                    cur[2] = Math.min(cur[2], l);
+                    cur[3] = Math.max(cur[3], r);
+                } else {
+                    cur = new int[]{y, y, l, r};
+                    bands.add(cur);
+                }
+            }
+            if (bands.size() < 2) return false;
+            int total = bands.get(bands.size() - 1)[1] - bands.get(0)[0] + 1;
+            int widest = 0;
+            for (int[] band : bands) widest = Math.max(widest, band[3] - band[2]);
+            for (int[] band : new int[][]{bands.get(0), bands.get(bands.size() - 1)}) {
+                if (band[1] - band[0] + 1 <= total * 0.18f && band[3] - band[2] <= widest * 0.7f) return true;
+            }
+            return false;
+        } finally {
+            b.recycle();
+        }
     }
 
     /** TMDB GET. Accepts either a v4 read-access token (eyJ\u2026) or a v3 API key. */

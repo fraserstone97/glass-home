@@ -900,7 +900,13 @@ public class MainActivity extends Activity {
         timeChip.setOrientation(LinearLayout.HORIZONTAL);
         timeChip.setGravity(Gravity.CENTER_VERTICAL);
         timeChip.setPadding(dp(15), 0, dp(15), 0);
-        timeChip.setBackground(pillGlass(btn / 2f));
+        LiquidGlass chipGlass = pillGlass(btn / 2f);
+        chipGlass.owner = timeChip;
+        GradientDrawable chipLit = new GradientDrawable();
+        chipLit.setCornerRadius(btn / 2f);
+        chipLit.setColor(Color.WHITE);
+        chipLit.setAlpha(0);
+        timeChip.setBackground(new android.graphics.drawable.LayerDrawable(new Drawable[]{chipGlass, chipLit}));
         // No text shadow: the pill gives the contrast, and a blurred shadow is cut off at the
         // text's own edges, which showed as a faint dark box around the numbers.
         timeChip.addView(muteIcon, mlp);
@@ -909,35 +915,36 @@ public class MainActivity extends Activity {
         timeChip.addView(time);
         clockBox.addView(timeChip, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, btn));
 
-        ccButton = new ImageView(this);
-        ccButton.setScaleType(ImageView.ScaleType.CENTER);
-        ccButton.setImageBitmap(Glyphs.get("gear", dp(20), Color.WHITE));
-        LiquidGlass ccGlass = pillGlass(btn / 2f);
-        ccGlass.owner = ccButton;
-        GradientDrawable ccLit = new GradientDrawable();
-        ccLit.setShape(GradientDrawable.OVAL);
-        ccLit.setColor(Color.WHITE);
-        ccLit.setAlpha(0);
-        ccButton.setBackground(new android.graphics.drawable.LayerDrawable(new Drawable[]{ccGlass, ccLit}));
+        // The gear at the end of the clock pill, where tvOS keeps the profile picture: the whole
+        // pill is the one button for Control Centre (Fraser, 2026-12-14), lit white with its
+        // contents darkened when focused, as the round gear button was.
+        ccGear = new ImageView(this);
+        ccGear.setScaleType(ImageView.ScaleType.CENTER);
+        ccGear.setImageBitmap(Glyphs.get("gear", dp(18), Color.WHITE));
+        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        glp.leftMargin = dp(10);
+        timeChip.addView(ccGear, glp);
+        ccButton = timeChip;
         ccButton.setFocusable(true);
         ccButton.setClickable(true);
-        LinearLayout.LayoutParams cblp = new LinearLayout.LayoutParams(btn, btn);
-        cblp.leftMargin = dp(12);
-        clockBox.addView(ccButton, cblp);
         android.animation.ArgbEvaluator gearTint = new android.animation.ArgbEvaluator();
         ccButton.setOnFocusChangeListener((v, has) -> {
-            // The white plate fades over the glass and the gear darkens with it, frame by frame
-            // (one gear image, tinted, rather than a new one drawn and uploaded each time).
-            ValueAnimator fade = ValueAnimator.ofFloat(ccLit.getAlpha() / 255f, has ? 1f : 0f);
+            // The white plate fades over the glass and everything on it darkens with it, frame by
+            // frame (the same images, tinted, rather than new ones drawn and uploaded each time).
+            ValueAnimator fade = ValueAnimator.ofFloat(chipLit.getAlpha() / 255f, has ? 1f : 0f);
             fade.setDuration(has ? 170 : 180);  // Glass.focus's timing, as every other plate
             fade.setInterpolator(EASE);
             fade.addUpdateListener(an -> {
                 float t = (float) an.getAnimatedValue();
-                ccLit.setAlpha(Math.round(t * 255));
-                ccButton.setColorFilter((int) gearTint.evaluate(t, Color.WHITE, 0xFF111114), android.graphics.PorterDuff.Mode.SRC_IN);
+                chipLit.setAlpha(Math.round(t * 255));
+                int ink = (int) gearTint.evaluate(t, Color.WHITE, 0xFF111114);
+                time.setTextColor(ink);
+                for (ImageView g : new ImageView[]{ccGear, muteIcon, timerIcon, netIcon}) {
+                    g.setColorFilter(ink, android.graphics.PorterDuff.Mode.SRC_IN);
+                }
             });
             fade.start();
-            Glass.lift(v, has, 1.12f, 0);
+            Glass.lift(v, has, 1.06f, 0);
         });
         ccButton.setOnClickListener(v -> openControlCentre());
 
@@ -3726,7 +3733,9 @@ public class MainActivity extends Activity {
      */
     boolean heroRequested;
 
-    ImageView ccButton, netIcon, timerIcon, muteIcon;
+    /** The clock pill: Control Centre's one button, with the gear at its end. */
+    View ccButton;
+    ImageView ccGear, netIcon, timerIcon, muteIcon;
     /** The clock pill: the time, with any status glyphs before it. */
     LinearLayout timeChip;
     android.net.ConnectivityManager.NetworkCallback netCallback;
