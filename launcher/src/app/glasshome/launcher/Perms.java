@@ -3,6 +3,8 @@ package app.glasshome.launcher;
 import android.Manifest;
 import android.animation.ArgbEvaluator;
 import android.app.Activity;
+import android.app.AppOpsManager;
+import android.app.NotificationManager;
 import android.app.admin.DevicePolicyManager;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -31,6 +33,8 @@ import android.widget.TextView;
  * - Device admin (Turn Off, Sleep Timer): Android's "Activate device admin app?" screen.
  * Some TVs (e.g. Android 9 builds) have no screen for device admin; then Glass Home's
  * accessibility switch does the same job.
+ * - Notification access (Now Playing), usage access (Recent Apps) and the remote-buttons helper:
+ * the TV's own screen for each (install.sh grants all three over adb).
  * Anything to explain appears in a tvOS alert on the page itself (alert()), which Settings and
  * Setup use for their own questions too.
  */
@@ -138,6 +142,84 @@ final class Perms {
                         + "(on Google TV also: adb shell pm disable-user --user 0 com.google.android.tvlauncher)");
     }
 
+    // ---------------------------------------------------------------- Now Playing, Recent Apps, Remote Buttons
+
+    /** Whether a component is in a secure setting's list of enabled ones ("pkg/.Name:pkg/pkg.Other"). */
+    private static boolean listed(Activity a, String setting, ComponentName me) {
+        String on = Settings.Secure.getString(a.getContentResolver(), setting);
+        if (on == null || on.isEmpty()) return false;
+        for (String s : on.split(":")) {
+            if (me.equals(ComponentName.unflattenFromString(s))) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Android shares media sessions (Control Centre's Now Playing, trailers in YouTube's own app,
+     * the mic handing over to Glassfin) only with an app allowed to listen to notifications.
+     */
+    static boolean hasNotificationAccess(Activity a) {
+        ComponentName me = new ComponentName(a, MediaListener.class);
+        if (Build.VERSION.SDK_INT >= 27) {
+            NotificationManager nm = a.getSystemService(NotificationManager.class);
+            return nm != null && nm.isNotificationListenerAccessGranted(me);
+        }
+        return listed(a, "enabled_notification_listeners", me);
+    }
+
+    /** Android 11+ has a screen for this one listener; before that, the list of them all. */
+    static void requestNotificationAccess(Activity a) {
+        if (hasNotificationAccess(a)) return;
+        ComponentName me = new ComponentName(a, MediaListener.class);
+        if (Build.VERSION.SDK_INT >= 30 && tryStart(a, new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, me.flattenToString()))) return;
+        if (tryStart(a, new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))) return;
+        lastResort(a, "Now Playing", "adb shell cmd notification allow_listener " + me.flattenToString());
+    }
+
+    /** The App Switcher's recent apps, and which app is in front, come from Android's usage history. */
+    static boolean hasUsageAccess(Activity a) {
+        AppOpsManager ops = a.getSystemService(AppOpsManager.class);
+        if (ops == null) return false;
+        int uid = android.os.Process.myUid();
+        int mode = Build.VERSION.SDK_INT >= 29
+                ? ops.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, uid, a.getPackageName())
+                : ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, uid, a.getPackageName());
+        // Never set either way: then the permission itself decides.
+        if (mode == AppOpsManager.MODE_DEFAULT) {
+            return a.checkSelfPermission(Manifest.permission.PACKAGE_USAGE_STATS) == PackageManager.PERMISSION_GRANTED;
+        }
+        return mode == AppOpsManager.MODE_ALLOWED;
+    }
+
+    static void requestUsageAccess(Activity a) {
+        if (hasUsageAccess(a)) return;
+        if (tryStart(a, new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))) return;
+        lastResort(a, "Recent Apps", "adb shell appops set " + a.getPackageName() + " GET_USAGE_STATS allow");
+    }
+
+    /** The remote's app, mic and Quick Settings buttons go through the remote-buttons helper (KeysService). */
+    static boolean hasRemoteButtons(Activity a) {
+        return listed(a, "enabled_accessibility_services", new ComponentName(a, KeysService.class));
+    }
+
+    /** As the Sleep Timer's helper: the accessibility screen, saying which entry to turn on. */
+    static void requestRemoteButtons(Activity a) {
+        if (hasRemoteButtons(a)) return;
+        String cmd = "adb shell settings put secure enabled_accessibility_services "
+                + new ComponentName(a, KeysService.class).flattenToString()
+                + "\n(if other services are listed there already, add it after a colon)";
+        Intent acc = accessibilityScreen(a);
+        if (acc == null) {
+            lastResort(a, "Remote Buttons", cmd);
+            return;
+        }
+        alert(a, "Turn On Remote Buttons", "Choose “" + a.getString(R.string.label_keys) + "” and turn it on.",
+                new String[]{"Open Accessibility", "Cancel"}, -1, w -> {
+                    if (w == 0 && !tryStart(a, acc)) lastResort(a, "Remote Buttons", cmd);
+                });
+    }
+
     /** Only when the TV has no screen for it: explain plainly, with the command for whoever installs the TV. */
     private static void lastResort(Activity a, String what, String cmd) {
         alert(a, what, "This TV’s settings have no switch for this permission. Whoever set up the TV can turn it on "
@@ -212,8 +294,9 @@ final class Perms {
             GradientDrawable fill = new GradientDrawable();
             fill.setColor(0xF21C1C1F);
             fill.setCornerRadius(u(24));
+            // No shadow: the dim already sets the card apart, as on tvOS, and a shadow would be
+            // drawn again at every step of the card's grow and shrink.
             card.setBackground(new LayerDrawable(new Drawable[]{fill, new Glass(u(24), u(0.5f), Glass.DARK)}));
-            card.setElevation(u(16));
             TextView t = text(a, title, 17, "semibold", Color.WHITE);
             card.addView(t, words());
             if (message != null && !message.isEmpty()) {

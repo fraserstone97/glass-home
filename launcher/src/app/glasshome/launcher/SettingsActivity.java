@@ -299,7 +299,11 @@ public class SettingsActivity extends Activity {
     String artKey;
     final Map<String, Bitmap> arts = new HashMap<>();
 
-    /** The page's artwork: it stays when a page shares it (a section and its choices), else crossfades. */
+    /**
+     * The page's artwork: it stays when a page shares it (a section and its choices), else
+     * crossfades. No elevation shadow: two tiles crossfade on each page change, and a shadow under
+     * each would be drawn every frame of it for next to no difference over the dimmed background.
+     */
     void setArt(String key) {
         if (key.equals(artKey)) return;
         artKey = key;
@@ -316,7 +320,6 @@ public class SettingsActivity extends Activity {
         shape.setCornerRadius(u(21));
         iv.setBackground(shape);
         iv.setClipToOutline(true);
-        iv.setElevation(u(8));
         art.addView(iv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         if (!shown) {
             while (art.getChildCount() > 1) art.removeViewAt(0);
@@ -557,14 +560,17 @@ public class SettingsActivity extends Activity {
     /** The main list: only chevrons, as tvOS's; Permissions says when something still needs allowing. */
     void pageRoot() {
         nav(SHELF, null);
-        if (!Inputs.list(this).isEmpty()) nav(INPUTS, null);
+        // Kept from the first time inputs were found: no asking the TV again each time the list shows.
+        if (Inputs.any(this)) nav(INPUTS, null);
         nav(WEATHER, null);
         nav(HOME, null);
         nav(SAVER, null);
         nav(JELLYFIN, null);
         nav(PERMS, () -> {
             int missing = (Perms.hasLocation(this) ? 0 : 1)
-                    + (SleepReceiver.canSleep(this) || !Perms.adminSupported(this) ? 0 : 1) + (Perms.isDefaultHome(this) ? 0 : 1);
+                    + (SleepReceiver.canSleep(this) || !Perms.adminSupported(this) ? 0 : 1) + (Perms.isDefaultHome(this) ? 0 : 1)
+                    + (Perms.hasRemoteButtons(this) ? 0 : 1) + (Perms.hasNotificationAccess(this) ? 0 : 1)
+                    + (Perms.hasUsageAccess(this) ? 0 : 1);
             return missing == 0 ? "" : missing + " Not Allowed";
         });
         nav(ABOUT, null);
@@ -714,6 +720,12 @@ public class SettingsActivity extends Activity {
                 () -> Perms.requestDefaultHome(this)), "Lets the Home button open " + app + ".");
         hint(row("Wi-Fi Name", () -> Perms.hasLocation(this) ? "Allowed" : "Allow…",
                 () -> Perms.requestLocation(this)), "Android needs location access to show the network’s name.");
+        hint(row("Now Playing", () -> Perms.hasNotificationAccess(this) ? "Allowed" : "Allow…",
+                () -> Perms.requestNotificationAccess(this)), "Lets Control Centre show what’s playing, and trailers play in the YouTube app.");
+        hint(row("Recent Apps", () -> Perms.hasUsageAccess(this) ? "Allowed" : "Allow…",
+                () -> Perms.requestUsageAccess(this)), "Lets the App Switcher show the apps you’ve used recently.");
+        hint(row("Remote Buttons", () -> Perms.hasRemoteButtons(this) ? "Allowed" : "Allow…",
+                () -> Perms.requestRemoteButtons(this)), "Lets the remote’s app, mic and settings buttons work with " + app + ".");
     }
 
     void pageAbout() {
@@ -796,9 +808,17 @@ public class SettingsActivity extends Activity {
         }).start();
     }
 
+    /** Waiting for a Quick Connect code to be approved: one wait at a time, and only while Settings is open. */
+    Thread qcThread;
+
     /** Shows a code to approve in Jellyfin (Profile > Quick Connect), and waits up to five minutes. */
     void quickConnect() {
-        new Thread(() -> {
+        // Already waiting: the same code again, rather than a second code and a second wait.
+        if (qcThread != null && qcThread.isAlive()) {
+            if (qcCode != null) showQcCode(qcCode);
+            return;
+        }
+        qcThread = new Thread(() -> {
             if (Jellyfin.server(this).isEmpty()) Jellyfin.discover(this);
             String[] qc = Jellyfin.quickConnectStart(this);
             if (qc == null) {
@@ -806,13 +826,14 @@ public class SettingsActivity extends Activity {
                         "Turn on Quick Connect in Jellyfin’s Dashboard first."));
                 return;
             }
+            if (isDestroyed() || Thread.currentThread().isInterrupted()) return;
             runOnUiThread(() -> {
+                if (isDestroyed()) return;
                 qcCode = qc[0];
                 refreshAll();
-                Perms.alert(this, "Enter " + qc[0].substring(0, 3) + " " + qc[0].substring(3) + " in Jellyfin",
-                        "In Jellyfin on your phone or computer: your profile › Quick Connect, then enter this code.");
+                showQcCode(qc[0]);
             });
-            for (int i = 0; i < 100; i++) {
+            for (int i = 0; i < 100 && !isDestroyed() && !Thread.currentThread().isInterrupted(); i++) {
                 try {
                     Thread.sleep(3000);
                 } catch (InterruptedException e) {
@@ -827,7 +848,28 @@ public class SettingsActivity extends Activity {
                     return;
                 }
             }
-        }).start();
+            // Not approved in time: the code has expired, so the row stops showing it.
+            runOnUiThread(() -> {
+                if (!qc[0].equals(qcCode)) return;
+                qcCode = null;
+                refreshAll();
+            });
+        });
+        qcThread.start();
+    }
+
+    void showQcCode(String code) {
+        Perms.alert(this, "Enter " + code.substring(0, 3) + " " + code.substring(3) + " in Jellyfin",
+                "In Jellyfin on your phone or computer: your profile › Quick Connect, then enter this code.");
+    }
+
+    @Override
+    protected void onDestroy() {
+        // Leaving Settings ends the wait for a Quick Connect code; the code goes with it.
+        if (qcThread != null) qcThread.interrupt();
+        qcThread = null;
+        qcCode = null;
+        super.onDestroy();
     }
 
     // ---------------------------------------------------------------- screen saver
