@@ -693,8 +693,11 @@ public class MainActivity extends Activity {
         handler.removeCallbacks(this.weatherTick);
         handler.postDelayed(this.weatherTick, Math.max(0, weatherTickAt + WEATHER_TICK_MS - now));
         // Never sooner than a return's first check: one due meanwhile stays clear of the panel's close.
+        // A return's first check that the panel cut off (opened within moments of coming back)
+        // still runs that soon, rather than waiting out the beat from before Home was left.
         handler.removeCallbacks(this.jellyfinTick);
-        handler.postDelayed(this.jellyfinTick, Math.max(LIBRARY_FIRST_MS, libraryTickAt + LIBRARY_TICK_MS - now));
+        handler.postDelayed(this.jellyfinTick, firstLibraryTick ? LIBRARY_FIRST_MS
+                : Math.max(LIBRARY_FIRST_MS, libraryTickAt + LIBRARY_TICK_MS - now));
     };
 
     /**
