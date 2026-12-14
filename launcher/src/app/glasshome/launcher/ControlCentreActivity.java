@@ -382,6 +382,11 @@ public class ControlCentreActivity extends Activity {
     Progress npLine;
     /** The app's name, the row's second line when there's nothing better. */
     String npApp;
+    /**
+     * What the app last said it's playing, kept from onMetadataChanged: asking the session again
+     * is a call into the system that brings its pictures along every time.
+     */
+    android.media.MediaMetadata npMeta;
     /** What the art was last made for (artKey), so metadata sent again for the same thing doesn't make it again. */
     String npArtFor;
     /** For fitting the status line: its type, and the width it has. */
@@ -400,12 +405,13 @@ public class ControlCentreActivity extends Activity {
         @Override public void onMetadataChanged(android.media.MediaMetadata md) {
             // The next episode, in the same app: the row follows it where it is.
             if (media == null || npTitle == null) return;
-            String title = mediaWords(media, npApp)[0];
+            npMeta = md;
+            String title = mediaWords(md, npApp)[0];
             if (!title.contentEquals(npTitle.getText())) npTitle.setText(title);
-            String art = artKey(media);
+            String art = artKey(md);
             if (npArt != null && !art.equals(npArtFor)) {
                 npArtFor = art;
-                npArt.setImageDrawable(mediaArt(media));
+                npArt.setImageDrawable(mediaArt(md, media.getPackageName()));
             }
             showProgress();
         }
@@ -434,15 +440,17 @@ public class ControlCentreActivity extends Activity {
         lp.bottomMargin = dp(GAP);
         body.addView(row, lp);
         npApp = appLabel(m.getPackageName());
-        String[] words = mediaWords(m, npApp);
+        android.media.MediaMetadata md = m.getMetadata();
+        npMeta = md;
+        String[] words = mediaWords(md, npApp);
         int h = dp(TILE_H), w = dp(2 * TILE_W + GAP) - h - dp(GAP);
         // The words' width: the tile less its padding and the art beside them (tile()).
         npTextW = w - dp(14) - dp(12) - dp(34) - dp(10);
         npPaint = new android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG);
         npPaint.setTypeface(Ui.font(this, "regular"));
         npPaint.setTextSize(10.5f * Ui.unit(this));
-        npArtFor = artKey(m);
-        View t = tile(row, w, h, null, mediaArt(m), words[0], this::nowPlayingStatus, v -> openPlaying());
+        npArtFor = artKey(md);
+        View t = tile(row, w, h, null, mediaArt(md, m.getPackageName()), words[0], this::nowPlayingStatus, v -> openPlaying());
         t.setTag("Now Playing");
         npRow = row;
         npTitle = madeTitle;
@@ -485,6 +493,7 @@ public class ControlCentreActivity extends Activity {
         npLine = null;
         npTick = null;
         npArtFor = null;
+        npMeta = null;
     }
 
     /**
@@ -517,17 +526,18 @@ public class ControlCentreActivity extends Activity {
     /** Sets the status line and progress; returns how long until either would next change (ms). */
     long showProgressNow() {
         if (media == null || npStatus == null) return 0;
-        String text = nowPlayingStatus();
+        android.media.MediaMetadata md = npMeta;
+        android.media.session.PlaybackState s = media.getPlaybackState();
+        String text = nowPlayingStatus(md, s);
         if (!text.contentEquals(npStatus.getText())) npStatus.setText(text);
-        long d = SleepReceiver.durationMs(media), pos = SleepReceiver.positionMs(media);
+        long d = SleepReceiver.durationMs(md), pos = SleepReceiver.positionMs(s);
         boolean known = d > 0 && pos >= 0;
         if (npLine != null) {
             npLine.setVisibility(known ? View.VISIBLE : View.GONE);
             if (known) npLine.set(Math.min(1f, pos / (float) d));
         }
         if (!known) return 0;
-        android.media.session.PlaybackState s = media.getPlaybackState();
-        return untilNextMinute(SleepReceiver.leftMs(media), SleepReceiver.endsInMs(media),
+        return untilNextMinute(SleepReceiver.leftMs(md, s), SleepReceiver.endsInMs(md, s),
                 s != null && SleepReceiver.advancing(s));
     }
 
@@ -537,9 +547,12 @@ public class ControlCentreActivity extends Activity {
      */
     String nowPlayingStatus() {
         android.media.session.MediaController m = media;
-        if (m == null) return "";
-        long left = SleepReceiver.leftMs(m), endsIn = SleepReceiver.endsInMs(m);
-        if (left <= 0 || endsIn < 0) return mediaWords(m, npApp)[1];
+        return m == null ? "" : nowPlayingStatus(npMeta, m.getPlaybackState());
+    }
+
+    String nowPlayingStatus(android.media.MediaMetadata md, android.media.session.PlaybackState s) {
+        long left = SleepReceiver.leftMs(md, s), endsIn = SleepReceiver.endsInMs(md, s);
+        if (left <= 0 || endsIn < 0) return mediaWords(md, npApp)[1];
         String time = howLong(left), ends = " · Ends " + clockTime(System.currentTimeMillis() + endsIn);
         String full = time + " left" + ends;
         return npPaint == null || npPaint.measureText(full) <= npTextW ? full : time + ends;
@@ -685,8 +698,7 @@ public class ControlCentreActivity extends Activity {
      * The title, and below it the artist or the show, else the app; the app's name alone when there's
      * no title. A subtitle that's just a year counts as none, and an episode reads as Apple writes it.
      */
-    static String[] mediaWords(android.media.session.MediaController m, String app) {
-        android.media.MediaMetadata md = m.getMetadata();
+    static String[] mediaWords(android.media.MediaMetadata md, String app) {
         String title = null, sub = null;
         if (md != null) {
             title = first(md, android.media.MediaMetadata.METADATA_KEY_DISPLAY_TITLE, android.media.MediaMetadata.METADATA_KEY_TITLE);
@@ -722,11 +734,11 @@ public class ControlCentreActivity extends Activity {
     }
 
     /** The playing thing's own picture (album art, a show's still), else the app's icon. */
-    Drawable mediaArt(android.media.session.MediaController m) {
-        android.graphics.Bitmap b = artBitmap(m);
+    Drawable mediaArt(android.media.MediaMetadata md, String pkg) {
+        android.graphics.Bitmap b = artBitmap(md);
         if (b != null) return squareArt(b);
         try {
-            return getPackageManager().getApplicationIcon(m.getPackageName());
+            return getPackageManager().getApplicationIcon(pkg);
         } catch (PackageManager.NameNotFoundException e) {
             return null;
         }
@@ -736,14 +748,13 @@ public class ControlCentreActivity extends Activity {
      * Which art the row shows: what's playing and the size of its picture. Every update comes from
      * the app as a new copy of the picture, so the copy itself can't say whether it's changed.
      */
-    static String artKey(android.media.session.MediaController m) {
-        android.graphics.Bitmap b = artBitmap(m);
-        return SleepReceiver.mediaId(m) + "|" + (b == null ? "-" : b.getWidth() + "x" + b.getHeight());
+    static String artKey(android.media.MediaMetadata md) {
+        android.graphics.Bitmap b = artBitmap(md);
+        return SleepReceiver.mediaId(md) + "|" + (b == null ? "-" : b.getWidth() + "x" + b.getHeight());
     }
 
     /** The picture an app gives with what it's playing, or null. */
-    static android.graphics.Bitmap artBitmap(android.media.session.MediaController m) {
-        android.media.MediaMetadata md = m.getMetadata();
+    static android.graphics.Bitmap artBitmap(android.media.MediaMetadata md) {
         if (md == null) return null;
         for (String k : new String[]{android.media.MediaMetadata.METADATA_KEY_DISPLAY_ICON,
                 android.media.MediaMetadata.METADATA_KEY_ART, android.media.MediaMetadata.METADATA_KEY_ALBUM_ART}) {
@@ -834,11 +845,11 @@ public class ControlCentreActivity extends Activity {
             View t = g.add(null, "When This Ends", () -> endsIn(playing), v -> setSleepAtEnd(playing));
             TextView status = madeStatus;
             keepUpdated(t, () -> {
-                long e = SleepReceiver.endsInMs(playing);
-                if (e < 0) return 0;  // the app has closed: it stays as it was
-                String text = endsIn(playing);
-                if (!text.contentEquals(status.getText())) status.setText(text);
                 android.media.session.PlaybackState s = playing.getPlaybackState();
+                long e = SleepReceiver.endsInMs(playing.getMetadata(), s);
+                if (e < 0) return 0;  // the app has closed: it stays as it was
+                String text = endsIn(e);
+                if (!text.contentEquals(status.getText())) status.setText(text);
                 return untilNextMinute(e, e, s != null && SleepReceiver.advancing(s));
             });
             if (running == SleepReceiver.END) focus = t;
@@ -853,7 +864,11 @@ public class ControlCentreActivity extends Activity {
 
     /** "in 38 min": how long by the clock until what's playing ends. */
     static String endsIn(android.media.session.MediaController m) {
-        return "in " + howLong(Math.max(0, SleepReceiver.endsInMs(m)));
+        return endsIn(SleepReceiver.endsInMs(m));
+    }
+
+    static String endsIn(long ms) {
+        return "in " + howLong(Math.max(0, ms));
     }
 
     void setSleep(int minutes) {

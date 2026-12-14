@@ -184,8 +184,9 @@ public class SleepReceiver extends BroadcastReceiver {
     static void atEnd(Context c, String pkg, String media) {
         MediaController m = session(c, pkg, media);
         if (m != null) {
-            boolean same = Objects.equals(media, mediaId(m));
-            long left = endsInMs(m);
+            MediaMetadata md = m.getMetadata();
+            boolean same = Objects.equals(media, mediaId(md));
+            long left = endsInMs(md, m.getPlaybackState());
             if (same && left > END_MIN_MS) {
                 setTimerAt(c, System.currentTimeMillis() + left, pkg, media);
                 return;
@@ -247,9 +248,18 @@ public class SleepReceiver extends BroadcastReceiver {
         return any;
     }
 
+    /*
+     * Each MediaController getter is a call into the system, and getMetadata() brings the app's
+     * pictures with it every time. So the sums below work from one copy of each (metadata and
+     * state), read once by whoever asks; the MediaController forms read them once and pass them on.
+     */
+
     /** What a session is playing: its media id, else its title; null when it gives neither. */
     static String mediaId(MediaController m) {
-        MediaMetadata md = m.getMetadata();
+        return mediaId(m.getMetadata());
+    }
+
+    static String mediaId(MediaMetadata md) {
         if (md == null) return null;
         String id = md.getString(MediaMetadata.METADATA_KEY_MEDIA_ID);
         if (id != null && !id.isEmpty()) return id;
@@ -257,8 +267,7 @@ public class SleepReceiver extends BroadcastReceiver {
     }
 
     /** The length of what a session is playing (ms), or 0 when it doesn't say. */
-    static long durationMs(MediaController m) {
-        MediaMetadata md = m.getMetadata();
+    static long durationMs(MediaMetadata md) {
         return md == null ? 0 : Math.max(0, md.getLong(MediaMetadata.METADATA_KEY_DURATION));
     }
 
@@ -268,18 +277,17 @@ public class SleepReceiver extends BroadcastReceiver {
     }
 
     /** Where a session has got to now (ms): its last report, moved on by the time since while it plays; -1 when it doesn't say. */
-    static long positionMs(MediaController m) {
-        PlaybackState s = m.getPlaybackState();
+    static long positionMs(PlaybackState s) {
         if (s == null || s.getPosition() < 0) return -1;
         long pos = s.getPosition();
         // (An app that never says when it reported the position isn't moved on: it would run off the end.)
-        if (advancing(s) && s.getLastPositionUpdateTime() > 0) pos +=(long) ((SystemClock.elapsedRealtime() - s.getLastPositionUpdateTime()) * s.getPlaybackSpeed());
+        if (advancing(s) && s.getLastPositionUpdateTime() > 0) pos += (long) ((SystemClock.elapsedRealtime() - s.getLastPositionUpdateTime()) * s.getPlaybackSpeed());
         return pos;
     }
 
     /** How much of what a session is playing is still to come (ms, in its own time); -1 when its length or position isn't known. */
-    static long leftMs(MediaController m) {
-        long d = durationMs(m), pos = positionMs(m);
+    static long leftMs(MediaMetadata md, PlaybackState s) {
+        long d = durationMs(md), pos = positionMs(s);
         if (d <= 0 || pos < 0) return -1;
         return Math.max(0, d - pos);
     }
@@ -289,8 +297,11 @@ public class SleepReceiver extends BroadcastReceiver {
      * stands while paused (as if played on now); -1 when that isn't known.
      */
     static long endsInMs(MediaController m) {
-        long left = leftMs(m);
-        PlaybackState s = m.getPlaybackState();
+        return endsInMs(m.getMetadata(), m.getPlaybackState());
+    }
+
+    static long endsInMs(MediaMetadata md, PlaybackState s) {
+        long left = leftMs(md, s);
         if (left < 0 || s == null || !advancing(s)) return left;
         return (long) (left / s.getPlaybackSpeed());
     }
