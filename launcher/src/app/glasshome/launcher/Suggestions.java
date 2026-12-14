@@ -203,7 +203,7 @@ final class Suggestions {
 
     /** One cache per top-shelf choice (recommendations, or nothing). */
     static File cacheFile(Context c) {
-        return new File(c.getFilesDir(), "suggestions_" + shelf(c) + "_uk11.json");  // bump when the service list or the picking changes (11: logos without channel taglines)
+        return new File(c.getFilesDir(), "suggestions_" + shelf(c) + "_uk13.json");  // bump when the service list or the picking changes (11-13: logos without channel taglines)
     }
 
     /** Cached list, or null when missing/stale. */
@@ -755,7 +755,10 @@ final class Suggestions {
             String path = list.get(i).optString("file_path");
             try {
                 File f = download(c, path, "w500");  // the size the carousel opens it at
-                if (f != null && !brandLine(f)) return path;
+                // (Measured on the TV, 2026-12-14: about 7 ms to fetch and 7 ms to check a logo.)
+                boolean branded = f != null && brandLine(f);
+                if (branded) android.util.Log.i("GlassLogo", path + ": tagline, skipped");
+                if (f != null && !branded) return path;
             } catch (Exception e) {
                 return path;  // can't look at it: take it as it is
             }
@@ -768,9 +771,9 @@ final class Suggestions {
     }
 
     /**
-     * True when the logo has a thin, short line of its own above or below the title, set apart by
-     * clear space: a channel tagline like "britbox original". A stacked title's small word ("THE"
-     * over "BUCCANEERS") is far taller than that, so it passes.
+     * True when the logo has a thin, short, long-for-its-height line of its own above the title,
+     * set apart by clear space: a channel tagline like "britbox original". A stacked title's small
+     * word ("THE" over "PITT" or "BUCCANEERS") is short for its height, so it passes.
      */
     static boolean brandLine(File f) {
         BitmapFactory.Options o = new BitmapFactory.Options();
@@ -806,10 +809,12 @@ final class Suggestions {
             int total = bands.get(bands.size() - 1)[1] - bands.get(0)[0] + 1;
             int widest = 0;
             for (int[] band : bands) widest = Math.max(widest, band[3] - band[2]);
-            for (int[] band : new int[][]{bands.get(0), bands.get(bands.size() - 1)}) {
-                if (band[1] - band[0] + 1 <= total * 0.18f && band[3] - band[2] <= widest * 0.7f) return true;
-            }
-            return false;
+            // Only a line above the title, long for its height: "britbox original" or an HBO Max
+            // line runs 6 to 8 times as wide as it is tall; a stacked "THE" (The Pitt, The Blame)
+            // only 3 to 4, and a subtitle under the title ("PART TWO") is the title's own.
+            int[] top = bands.get(0);
+            int th = top[1] - top[0] + 1, tw = top[3] - top[2];
+            return th <= total * 0.18f && tw <= widest * 0.7f && tw >= th * 5;
         } finally {
             b.recycle();
         }
@@ -929,6 +934,14 @@ final class Suggestions {
     static File download(Context c, String path, String size) throws Exception {
         File dir = new File(c.getCacheDir(), "tmdb");
         dir.mkdirs();
+        // A full TMDB address is kept under the same name as its short path and size, so a logo
+        // looked at when the shelf was fetched (bestLogo) isn't downloaded again for its slide.
+        String tmdb = "https://image.tmdb.org/t/p/";
+        if (path.startsWith(tmdb) && path.indexOf('/', tmdb.length()) > 0) {
+            int cut = path.indexOf('/', tmdb.length());
+            size = path.substring(tmdb.length(), cut);
+            path = path.substring(cut);
+        }
         boolean abs = path.startsWith("http");
         File f = new File(dir, (abs ? "u" + Integer.toHexString(path.hashCode()) : size + "_" + path.replace("/", "")) + ".img");
         if (!f.exists()) {
