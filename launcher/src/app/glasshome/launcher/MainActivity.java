@@ -915,15 +915,8 @@ public class MainActivity extends Activity {
         timeChip.addView(time);
         clockBox.addView(timeChip, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, btn));
 
-        // The gear at the end of the clock pill, where tvOS keeps the profile picture: the whole
-        // pill is the one button for Control Centre (Fraser, 2026-12-14), lit white with its
-        // contents darkened when focused, as the round gear button was.
-        ccGear = new ImageView(this);
-        ccGear.setScaleType(ImageView.ScaleType.CENTER);
-        ccGear.setImageBitmap(Glyphs.get("gear", dp(18), Color.WHITE));
-        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        glp.leftMargin = dp(10);
-        timeChip.addView(ccGear, glp);
+        // The clock pill is Control Centre's one button (Fraser, 2026-12-14: no gear, the time
+        // alone), lit white with its contents darkened when focused, as the round gear button was.
         ccButton = timeChip;
         ccButton.setFocusable(true);
         ccButton.setClickable(true);
@@ -939,7 +932,7 @@ public class MainActivity extends Activity {
                 chipLit.setAlpha(Math.round(t * 255));
                 int ink = (int) gearTint.evaluate(t, Color.WHITE, 0xFF111114);
                 time.setTextColor(ink);
-                for (ImageView g : new ImageView[]{ccGear, muteIcon, timerIcon, netIcon}) {
+                for (ImageView g : new ImageView[]{muteIcon, timerIcon, netIcon}) {
                     g.setColorFilter(ink, android.graphics.PorterDuff.Mode.SRC_IN);
                 }
             });
@@ -3733,9 +3726,9 @@ public class MainActivity extends Activity {
      */
     boolean heroRequested;
 
-    /** The clock pill: Control Centre's one button, with the gear at its end. */
+    /** The clock pill: Control Centre's one button. */
     View ccButton;
-    ImageView ccGear, netIcon, timerIcon, muteIcon;
+    ImageView netIcon, timerIcon, muteIcon;
     /** The clock pill: the time, with any status glyphs before it. */
     LinearLayout timeChip;
     android.net.ConnectivityManager.NetworkCallback netCallback;
