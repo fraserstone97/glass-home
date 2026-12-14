@@ -13,7 +13,8 @@ import java.nio.ByteOrder;
  * Navigation sounds in the spirit of tvOS: a short, soft, glassy tick when focus moves, a rounder
  * "tock" on select and a lower, softer tick on Back. They're synthesised once into the app's cache
  * (no sound files to ship, the same on every TV) and played through a SoundPool for low latency.
- * Settings -> Home Screen -> Navigation Clicks switches them off.
+ * They're off until Settings -> Home Screen -> Navigation Clicks switches them on, as in Glassfin:
+ * many sound systems don't want them, and over HDMI ARC each one can wake the speakers.
  */
 final class Clicks {
     private static SoundPool pool;
@@ -23,8 +24,9 @@ final class Clicks {
     private Clicks() {
     }
 
+    /** Off unless chosen; a choice already saved is kept. */
     static boolean enabled(Context c) {
-        return c.getSharedPreferences("sounds", Context.MODE_PRIVATE).getBoolean("nav_sounds", true);
+        return c.getSharedPreferences("sounds", Context.MODE_PRIVATE).getBoolean("nav_sounds", false);
     }
 
     static void setEnabled(Context c, boolean on) {
