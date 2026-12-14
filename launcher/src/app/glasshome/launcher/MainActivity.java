@@ -2702,8 +2702,25 @@ public class MainActivity extends Activity {
 
     /** Info block sits just above the dock while a dock app is focused. */
     float heroInfoRestY() {
-        // (Lower by the summary's room, which it keeps while hidden: the title stays where it was.)
-        return -(screenH - shelfH) + dp(40) - dp(36) + overviewRoom();
+        // Lower by the room the hidden lines keep under the title (summary, meta line, Open
+        // capsule's row), so docked the logo itself sits HERO_DOCK_GAP above the dock, level with
+        // the swipe chevron, rather than floating a hidden block's height above it.
+        return -(screenH - shelfH) + dp(40) - HERO_DOCK_GAP * unit + overviewRoom() + belowTitleRoom();
+    }
+
+    static final float HERO_DOCK_GAP = 30;
+
+    /** The meta line and the Open capsule's row, with the gaps above them, as laid out. */
+    int belowTitleRoom;
+
+    int belowTitleRoom() {
+        if (belowTitleRoom == 0) {
+            heroMeta.measure(View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            belowTitleRoom = heroMeta.getMeasuredHeight() + ((LinearLayout.LayoutParams) heroMeta.getLayoutParams()).topMargin
+                    + dp(32) + dp(14);  // btnRow: its fixed height and top margin (buildHeroInfo)
+        }
+        return belowTitleRoom;
     }
 
     /** The summary's room in the info block, two lines and the gap above them, as laid out. */
