@@ -3,11 +3,18 @@ package app.glasshome.launcher;
 import android.app.usage.UsageEvents;
 import android.app.usage.UsageStatsManager;
 import android.graphics.Bitmap;
+import android.graphics.BitmapShader;
 import android.graphics.Color;
+import android.graphics.Matrix;
 import android.graphics.PorterDuff;
+import android.graphics.Shader;
 import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.ShapeDrawable;
+import android.graphics.drawable.TransitionDrawable;
+import android.graphics.drawable.shapes.RectShape;
 import android.os.SystemClock;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -45,6 +52,8 @@ final class AppSwitcher {
     final ImageView backdrop;
     final List<View> cells = new ArrayList<>();
     final List<ImageView> cards = new ArrayList<>();
+    /** The app cards already showing the art they keep (a card Home drew), which drawCards leaves be. */
+    final boolean[] settled;
     final int w, h, pitch;
     /** When the cards have all risen into place (uptime). */
     final long riseEnd;
@@ -83,21 +92,66 @@ final class AppSwitcher {
     }
 
     /**
-     * Each app's card art, nearest the front first, so the ones you see are drawn before those further
-     * left. Those off the screen (two or more left of the front) wait until the cards have risen:
-     * decoding and drawing them meanwhile would take from the rise's frames.
+     * Each app's card art at switcher size, from the biggest banner it ships, nearest the front first.
+     * Nothing is drawn until the cards have risen (the front ones show what was already in memory
+     * meanwhile), and then at background priority: decoding and drawing would take from the rise's
+     * frames, and from the moves after it.
      */
     void drawCards() {
-        int first = sel;
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+        SystemClock.sleep(Math.max(0, riseEnd - SystemClock.uptimeMillis()));
         for (int i = apps.size() - 1; i >= 0 && !closing; i--) {
-            if (i == first - 2) {
-                SystemClock.sleep(Math.max(0, riseEnd - SystemClock.uptimeMillis()));
-                if (closing) return;
-            }
+            if (settled[i]) continue;
             Bitmap b = Suggestions.onGpu(cardArt(home, apps.get(i), w, h));
-            ImageView card = cards.get(i);
-            if (b != null) home.runOnUiThread(() -> card.setImageBitmap(b));
+            int k = i;
+            if (b != null) home.runOnUiThread(() -> swap(k, b));
         }
+    }
+
+    /**
+     * Card i's art, just drawn. A card on screen dissolves to it over what it showed (a stand-in or
+     * its colour) in 120 ms, so the sharper picture never cuts in; one off the screen just takes it.
+     */
+    void swap(int i, Bitmap b) {
+        if (closing) return;
+        ImageView card = cards.get(i);
+        if (Math.abs(i - sel) > 1) {
+            card.setImageBitmap(b);
+            return;
+        }
+        Drawable was = card.getDrawable();
+        TransitionDrawable t = new TransitionDrawable(new Drawable[]{
+                was != null ? was : new ColorDrawable(Color.TRANSPARENT), new BitmapDrawable(home.getResources(), b)});
+        t.setCrossFadeEnabled(false);  // the new picture over the old, so the card never thins out midway
+        card.setImageDrawable(t);
+        t.startTransition(120);
+        // Back to the one picture once it's in, so the card isn't drawn twice over as it moves.
+        card.postDelayed(() -> {
+            if (card.getDrawable() == t) card.setImageBitmap(b);
+        }, 200);
+    }
+
+    /**
+     * An app's tile standing in for its card until the card's own art is drawn. A tile is 5:3 and a
+     * banner 16:9, the card's shape, so the tile is the banner without its sides: it's placed where
+     * that part of the banner will be on the card, filling its height, and its edge pixels carry on
+     * out to the card's sides. The card's art then dissolves in without the picture moving. Scaled
+     * by the GPU as it's drawn: nothing to work out beforehand.
+     */
+    static Drawable standIn(Bitmap tile, int w, int h) {
+        BitmapShader shader = new BitmapShader(tile, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+        float s = h / (float) tile.getHeight();
+        Matrix m = new Matrix();
+        m.setScale(s, s);
+        m.postTranslate((w - tile.getWidth() * s) / 2f, 0);
+        shader.setLocalMatrix(m);
+        ShapeDrawable d = new ShapeDrawable(new RectShape());
+        d.getPaint().setShader(shader);
+        d.getPaint().setFilterBitmap(true);
+        // The card's own size, as its art has: putting that in later doesn't lay the switcher out again.
+        d.setIntrinsicWidth(w);
+        d.setIntrinsicHeight(h);
+        return d;
     }
 
     /**
@@ -153,6 +207,7 @@ final class AppSwitcher {
         this.home = home;
         apps = new ArrayList<>(recent);
         Collections.reverse(apps);  // the oldest on the left
+        settled = new boolean[apps.size()];
         this.w = w;
         this.h = h;
         pitch = w + home.dp(26);
@@ -230,6 +285,19 @@ final class AppSwitcher {
         }
         sel = fromApp ? n - 1 : n;
         strip.setTranslationX(-sel * pitch);
+        // The app cards on screen (the front one and the one left of it) show what's already in
+        // memory the moment they rise, scaled by the GPU as it's drawn: a card Home drew, which is
+        // already their art and stays; otherwise the app's tile, until its sharper art is drawn
+        // after the rise.
+        for (int i = Math.max(0, sel - 1); i < n; i++) {
+            MainActivity.AppEntry a = apps.get(i);
+            Bitmap own = a.drawn && a.banner instanceof BitmapDrawable ? ((BitmapDrawable) a.banner).getBitmap() : null;
+            Bitmap pic = own != null ? own : a.tileArt;
+            if (pic == null || pic.isRecycled()) continue;
+            pic.prepareToDraw();  // on the GPU now, while the cards are still unseen, if not there already
+            cards.get(i).setImageDrawable(own != null ? new BitmapDrawable(home.getResources(), own) : standIn(pic, w, h));
+            settled[i] = own != null;
+        }
         homeCard(cards.get(n));
         home.root.addView(layer, home.match());
         home.handler.removeCallbacks(home.heroAdvance);  // nothing moves underneath meanwhile
