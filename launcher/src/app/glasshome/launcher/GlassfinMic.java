@@ -8,13 +8,16 @@ import android.content.Intent;
 import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
+import android.os.Handler;
+import android.os.Looper;
 
 import java.util.List;
 
 /**
  * The remote's mic button while Glassfin is in front: Glassfin's own Search, listening, instead of
  * Home's, as an Apple TV app's search takes Siri's words. Not while Glassfin has something playing
- * or paused: Home's Search opens over it as before, and the film isn't interrupted.
+ * or paused: Home's Search opens over it as before. Search covers the whole screen, so a film
+ * playing under it waits (pauseUnderSearch) and plays on when Back closes Search over it.
  */
 final class GlassfinMic {
     static final String ACTIVITY = "com.github.damontecres.wholphin.MainActivity";
@@ -29,7 +32,9 @@ final class GlassfinMic {
      * front, so what was in front before it is what counts.
      */
     static boolean handOver(Context c, boolean search) {
-        if (!Jellyfin.GLASSFIN.equals(front(c, search)) || playing(c)) return false;
+        // The film first: one quick question settles it, before any usage history is read (after
+        // a long film that's up to six hours of it, on the thread the remote's keys wait for).
+        if (playing(c) || !Jellyfin.GLASSFIN.equals(front(c, search))) return false;
         return Suggestions.start(c, new Intent(Intent.ACTION_SEARCH)
                 .setComponent(new ComponentName(Jellyfin.GLASSFIN, ACTIVITY))
                 .putExtra("listen", true)
@@ -63,26 +68,112 @@ final class GlassfinMic {
         return front;
     }
 
+    /** The apps' media sessions now; null when they can't be read (no notification access). */
+    static List<MediaController> sessions(Context c) {
+        try {
+            return c.getSystemService(MediaSessionManager.class)
+                    .getActiveSessions(new ComponentName(c, MediaListener.class));
+        } catch (SecurityException e) {
+            return null;
+        }
+    }
+
+    static int state(MediaController m) {
+        PlaybackState s = m.getPlaybackState();
+        return s == null ? PlaybackState.STATE_NONE : s.getState();
+    }
+
     /**
      * Glassfin has something playing or paused (its media session). Also true when sessions can't
      * be read (no notification access), so a film is never interrupted on a guess.
      */
     static boolean playing(Context c) {
-        List<MediaController> all;
-        try {
-            all = c.getSystemService(MediaSessionManager.class)
-                    .getActiveSessions(new ComponentName(c, MediaListener.class));
-        } catch (SecurityException e) {
-            return true;
-        }
+        List<MediaController> all = sessions(c);
+        if (all == null) return true;
         for (MediaController m : all) {
             if (!Jellyfin.GLASSFIN.equals(m.getPackageName())) continue;
-            PlaybackState s = m.getPlaybackState();
-            int st = s == null ? PlaybackState.STATE_NONE : s.getState();
+            int st = state(m);
             if (st != PlaybackState.STATE_NONE && st != PlaybackState.STATE_STOPPED && st != PlaybackState.STATE_ERROR) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * Search opening over another app: a film playing in Glassfin is paused, since Search covers
+     * the whole screen and the film would otherwise play on unseen. Returns it, to play on when
+     * Search closes back over it (resumeAfterSearch); null when nothing of Glassfin's was playing.
+     * Other apps are left to do as they always do under Search.
+     */
+    static PausedFilm pauseUnderSearch(Context c) {
+        List<MediaController> all = sessions(c);
+        if (all == null) return null;
+        for (MediaController m : all) {
+            if (!Jellyfin.GLASSFIN.equals(m.getPackageName())) continue;
+            int st = state(m);
+            // Loading on its way to playing (just started, or after a skip) counts as playing.
+            if (st != PlaybackState.STATE_PLAYING && st != PlaybackState.STATE_BUFFERING) continue;
+            PausedFilm f = new PausedFilm(m);
+            m.registerCallback(f, new Handler(Looper.getMainLooper()));  // before the pause, so it's seen to land
+            m.getTransportControls().pause();
+            return f;
+        }
+        return null;
+    }
+
+    /**
+     * Search closing back over the film it paused: it plays on, if its session is still there and
+     * the film is still paused as Search left it.
+     */
+    static void resumeAfterSearch(Context c, PausedFilm f) {
+        if (f == null) return;
+        f.forget();
+        if (f.dropped) return;
+        List<MediaController> all = sessions(c);
+        if (all == null) return;
+        for (MediaController m : all) {
+            if (!m.getSessionToken().equals(f.film.getSessionToken())) continue;
+            if (state(m) == PlaybackState.STATE_PAUSED) m.getTransportControls().play();
+            return;
+        }
+    }
+
+    /**
+     * A film Search paused, followed while Search is open. Anything else that happens to it
+     * meanwhile (Play or Pause on the remote, the film ending, Glassfin closing it) is the viewer's
+     * own doing, and stands: Search doesn't play it again.
+     */
+    static final class PausedFilm extends MediaController.Callback {
+        final MediaController film;
+        /** The pause has reached it: its session says paused. */
+        boolean landed;
+        /** Something else has happened to it since, or it has gone. */
+        boolean dropped;
+
+        PausedFilm(MediaController film) {
+            this.film = film;
+        }
+
+        @Override
+        public void onPlaybackStateChanged(PlaybackState s) {
+            int st = s == null ? PlaybackState.STATE_NONE : s.getState();
+            if (st == PlaybackState.STATE_PAUSED) {
+                landed = true;
+            } else if (landed || st != PlaybackState.STATE_PLAYING && st != PlaybackState.STATE_BUFFERING) {
+                // Until the pause lands, playing is only the state it was in on the way there.
+                dropped = true;
+            }
+        }
+
+        @Override
+        public void onSessionDestroyed() {
+            dropped = true;
+        }
+
+        /** No longer followed. */
+        void forget() {
+            film.unregisterCallback(this);
+        }
     }
 }

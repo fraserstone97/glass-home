@@ -109,8 +109,20 @@ public class SearchActivity extends Activity {
 
     final Handler ui = new Handler(Looper.getMainLooper());
     final ExecutorService io = Executors.newSingleThreadExecutor();
-    /** Each search on its own thread: a new one never waits for one that's been typed past. */
-    final ExecutorService searches = Executors.newCachedThreadPool();
+    /**
+     * Each search on its own thread: a new one never waits for one that's been typed past. At
+     * background priority, as a title page's lookups are, so fetching and reading the answers
+     * never takes the processor from drawing the page while you type.
+     */
+    final ExecutorService searches = Executors.newCachedThreadPool(behindDrawing("search"));
+
+    /** Threads at background priority: what they do never takes the processor from drawing. */
+    static java.util.concurrent.ThreadFactory behindDrawing(String name) {
+        return job -> new Thread(() -> {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            job.run();
+        }, name);
+    }
     /** The search running now: a newer one stops it. */
     Future<?> running;
     EditText field;
@@ -255,6 +267,8 @@ public class SearchActivity extends Activity {
     long createdAt;
     /** Opened over Home (not over another app). */
     boolean overHome;
+    /** A Glassfin film Search paused as it opened over it: it plays on when Back closes Search. */
+    GlassfinMic.PausedFilm pausedFilm;
 
     /**
      * Opened from its card on Home (MainActivity.launchAnimated), where the system grew it out of
@@ -278,6 +292,8 @@ public class SearchActivity extends Activity {
         ClipAudit.watch(this);  // a development check, off unless asked for over adb
         createdAt = SystemClock.uptimeMillis();
         overHome = MainActivity.onScreen;
+        // Over a film playing in Glassfin: it waits under the page, rather than playing on unseen.
+        if (!overHome) pausedFilm = GlassfinMic.pauseUnderSearch(this);
         tile = getIntent().getParcelableExtra(EXTRA_TILE);
         tileRadius = getIntent().getFloatExtra(EXTRA_TILE_RADIUS, 0f);
         FrameLayout root = new FrameLayout(this);
@@ -611,6 +627,7 @@ public class SearchActivity extends Activity {
     protected void onUserLeaveHint() {
         super.onUserLeaveHint();
         if (asking) return;  // the system's microphone question, over the page: Search stays for the answer
+        forgetFilm();  // off somewhere else (Home, an app, a title in Glassfin): the film isn't played again
         stopListening();
         dropOpening();
         finish();
@@ -627,12 +644,21 @@ public class SearchActivity extends Activity {
             showKeys();
             return;
         }
+        // Back to the app underneath: a film Search paused there plays on as the page goes.
+        GlassfinMic.resumeAfterSearch(this, pausedFilm);
+        pausedFilm = null;
         if (tile != null && overHome) {
             closeIntoTile();
             return;
         }
         super.onBackPressed();
         overridePendingTransition(0, R.anim.page_out);
+    }
+
+    /** The film Search paused is left as it is: Search won't play it again. */
+    void forgetFilm() {
+        if (pausedFilm != null) pausedFilm.forget();
+        pausedFilm = null;
     }
 
     @Override
@@ -642,6 +668,13 @@ public class SearchActivity extends Activity {
         if (stopped && toGlassfin(i)) return;  // Glassfin's own Search goes on top; this one stays as it was
         setIntent(i);
         live = new WeakReference<>(this);
+        if (stoppedAt > resumedAt) {
+            // Back in front from out of sight: a new visit, over whatever is in front now. A film
+            // paused on an earlier visit is left as it is; one playing in Glassfin now waits, as
+            // when Search opens.
+            forgetFilm();
+            if (!MainActivity.onScreen) pausedFilm = GlassfinMic.pauseUnderSearch(this);
+        }
         if (i.hasExtra(EXTRA_TILE)) {  // its card again (the mic button over it keeps the card it came from)
             tile = i.getParcelableExtra(EXTRA_TILE);
             tileRadius = i.getFloatExtra(EXTRA_TILE_RADIUS, 0f);
@@ -774,9 +807,13 @@ public class SearchActivity extends Activity {
     /** A title page was opened from here (Search is under it until it closes). */
     boolean opened;
 
+    /** When it last came to the front (uptime ms): stopped after that, it was out of sight. */
+    long resumedAt;
+
     @Override
     protected void onResume() {
         super.onResume();
+        resumedAt = SystemClock.uptimeMillis();
         // Back from a title page opened here: Recently Searched has it at the front now. After the
         // page's closing fade, so rebuilding takes no frames from it.
         if (opened) {
@@ -809,6 +846,8 @@ public class SearchActivity extends Activity {
         AMBIENT.evictAll();
         POSTERS.trimToSize(4 << 20);
         waiting.clear();
+        posterFiles.shutdownNow();
+        forgetFilm();
     }
 
     static boolean isIn(View v, View parent) {
@@ -1958,6 +1997,8 @@ public class SearchActivity extends Activity {
         show(kept == null ? new ArrayList<>() : kept);
         boolean fresh = kept != null && System.currentTimeMillis() - popularAt < POPULAR_MS;
         running = searches.submit(() -> {
+            Map<String, String> moved = libraryMoves();
+            if (!moved.isEmpty()) ui.post(() -> movedInLibrary(moved, gen));
             List<SearchBrain.Shelf> got = kept;
             if (!fresh) {
                 try {
@@ -1989,7 +2030,9 @@ public class SearchActivity extends Activity {
             // Popular fetched again behind the one from memory is for the next visit's pictures.
             List<SearchBrain.Shelf> shown = kept != null ? kept : got;
             List<SearchBrain.Shelf> onScreen = new ArrayList<>();
-            onScreen.add(new SearchBrain.Shelf(RECENTLY, recentTitles()));
+            List<Result> recents = recentTitles();
+            relink(recents, moved);  // whether or not the main thread has saved the change yet
+            onScreen.add(new SearchBrain.Shelf(RECENTLY, recents));
             browseArt(gen, shown);
             posters(gen, onScreen);
         });
@@ -2055,18 +2098,20 @@ public class SearchActivity extends Activity {
         }
         if (mine.isEmpty()) return front;
         List<Result> rest = shelves.isEmpty() ? new ArrayList<>() : shelves.get(0).items;
+        List<String[]> listed = null;
         for (String[] m : mine) {
             if (SearchBrain.matchScore(q, m[1]) < SearchBrain.enough(q)) continue;
             int y = Suggestions.parseInt(m[2]);
             if (year > 0 && y > 0 && Math.abs(y - year) > 1) continue;  // "dune 2021": not Part Two
-            Result same = null;
-            for (Result r : rest) {
-                int ry = Suggestions.parseInt(r.year == null ? "" : r.year);
-                if (SearchBrain.norm(r.title).equals(SearchBrain.norm(m[1])) && (y == 0 || ry == 0 || Math.abs(y - ry) <= 1)) {
-                    same = r;
-                    break;
-                }
+            // Its TMDB id: the library's answer carries it when asked for its provider ids (after
+            // the name, year and kind); otherwise the saved list of your library has it, by its id.
+            int tmdb = m.length > 4 ? Suggestions.parseInt(m[4]) : 0;
+            if (tmdb <= 0) {
+                if (listed == null) listed = Jellyfin.owned(this);
+                String[] t = listing(listed, m[0]);
+                tmdb = t == null ? 0 : Suggestions.parseInt(t[4]);
             }
+            Result same = onServices(rest, m, y, tmdb);
             if (same != null) {
                 rest.remove(same);
             } else {
@@ -2074,6 +2119,7 @@ public class SearchActivity extends Activity {
                 same.title = m[1];
                 same.year = y > 0 ? String.valueOf(y) : "";
                 same.type = m[3];
+                same.tmdbId = tmdb;  // kept with it in Recently Searched, to find it again if it moves
             }
             same.jellyfin = m[0];
             if (same.id == null) libraryArt(same);
@@ -2081,6 +2127,29 @@ public class SearchActivity extends Activity {
         }
         if (!shelves.isEmpty() && shelves.get(0).items.isEmpty()) shelves.remove(0);
         return front;
+    }
+
+    /**
+     * The service's result that is this title from your library [m]: by TMDB id and kind first,
+     * whatever each calls it ("The Office (UK)" and "The Office"), then by name and year (a year
+     * either side, as release dates differ).
+     */
+    static Result onServices(List<Result> rest, String[] m, int y, int tmdb) {
+        if (tmdb > 0) {
+            for (Result r : rest) if (r.tmdbId == tmdb && m[3].equals(r.type)) return r;
+        }
+        String name = SearchBrain.norm(m[1]);
+        for (Result r : rest) {
+            int ry = Suggestions.parseInt(r.year == null ? "" : r.year);
+            if (SearchBrain.norm(r.title).equals(name) && (y == 0 || ry == 0 || Math.abs(y - ry) <= 1)) return r;
+        }
+        return null;
+    }
+
+    /** A title's line in the saved list of your library, by its id there; null when it isn't listed. */
+    static String[] listing(List<String[]> listed, String id) {
+        for (String[] t : listed) if (t[0].equals(id)) return t;
+        return null;
     }
 
     /** A title only in your library: its pictures from there. */
@@ -2161,23 +2230,71 @@ public class SearchActivity extends Activity {
         l.add(new Slot(art, s));
     }
 
-    /** Posters fill in as they arrive, in order, each fading into its placeholder. */
+    /** How many posters' files are fetched ahead of the one being opened, side by side. */
+    static final int FILES_AHEAD = 3;
+    final ExecutorService posterFiles = Executors.newFixedThreadPool(FILES_AHEAD, behindDrawing("poster files"));
+    /** Those fetches, by address, while they're on their way. */
+    final Map<String, Future<?>> fetching = new ConcurrentHashMap<>();
+
+    /**
+     * Posters fill in as they arrive, in order, each fading into its placeholder. The next few
+     * files are fetched meanwhile, so one slow answer from the network doesn't hold up those after
+     * it; each is still opened and handed to the graphics chip here, one at a time, so the work
+     * beside the rising rows stays small.
+     */
     void posters(int gen, List<SearchBrain.Shelf> shelves) {
+        List<String> todo = new ArrayList<>();
         for (SearchBrain.Shelf sh : shelves) {
             for (Result r : sh.items) {
-                if (gen != generation) return;
-                String url = r.poster;
-                if (url == null || "app".equals(r.type) || POSTERS.get(url) != null || !DECODING.add(url)) continue;
-                try {
-                    Bitmap bm = Suggestions.image(this, url, "", u(150));
-                    if (bm == null) continue;
-                    Bitmap shown = Suggestions.onGpu(bm);
-                    POSTERS.put(url, shown);
-                    ui.post(() -> fill(url, shown));
-                } finally {
-                    DECODING.remove(url);
-                }
+                if (r.poster != null && !"app".equals(r.type) && !todo.contains(r.poster)) todo.add(r.poster);
             }
+        }
+        for (int i = 0; i < todo.size(); i++) {
+            if (gen != generation) return;
+            for (int k = i + 1; k <= i + FILES_AHEAD && k < todo.size(); k++) fetchAhead(gen, todo.get(k));
+            String url = todo.get(i);
+            if (POSTERS.get(url) != null || !DECODING.add(url)) continue;
+            try {
+                awaitFile(url);
+                Bitmap bm = Suggestions.image(this, url, "", u(150));
+                if (bm == null) continue;
+                Bitmap shown = Suggestions.onGpu(bm);
+                POSTERS.put(url, shown);
+                ui.post(() -> fill(url, shown));
+            } catch (InterruptedException e) {
+                return;  // the search was typed past, or the page has closed
+            } finally {
+                DECODING.remove(url);
+            }
+        }
+    }
+
+    /** A poster's file already on its way is waited for, rather than fetched a second time at once. */
+    void awaitFile(String url) throws InterruptedException {
+        Future<?> on = fetching.get(url);
+        if (on == null) return;
+        try {
+            on.get();
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.CancellationException e) {
+            // opened all the same (and fetched then, if it has to be)
+        }
+    }
+
+    /** A poster's file fetched to the disk cache in the background, unless it's ready or on its way. */
+    void fetchAhead(int gen, String url) {
+        if (POSTERS.get(url) != null || fetching.containsKey(url)) return;
+        try {
+            fetching.computeIfAbsent(url, u -> posterFiles.submit(() -> {
+                try {
+                    if (gen == generation) Suggestions.download(this, u, "");
+                } catch (Exception e) {
+                    // fetched again when it's opened
+                } finally {
+                    fetching.remove(u);
+                }
+            }));
+        } catch (Exception e) {
+            // the page has closed
         }
     }
 
@@ -2249,6 +2366,14 @@ public class SearchActivity extends Activity {
         for (int k = 0; k < b.items.size(); k++) {
             Result x = a.items.get(k), y = b.items.get(k);
             if (!x.title.equals(y.title) || !TextUtils.equals(x.year, y.year)) return false;
+        }
+        return true;
+    }
+
+    /** The same titles in a and b open the same copies in your library (a moved one has a new id). */
+    static boolean sameLinks(SearchBrain.Shelf a, SearchBrain.Shelf b) {
+        for (int k = 0; k < Math.min(a.items.size(), b.items.size()); k++) {
+            if (!TextUtils.equals(a.items.get(k).jellyfin, b.items.get(k).jellyfin)) return false;
         }
         return true;
     }
@@ -2450,7 +2575,7 @@ public class SearchActivity extends Activity {
         int p = 0;
         for (int i = 0; i < next.size(); i++) {
             SearchBrain.Shelf sh = next.get(i), was = p < showing.size() ? showing.get(p) : null;
-            again[i] = was != null && !startsWith(sh, was) && RECENTLY.equals(sh.heading) && RECENTLY.equals(was.heading);
+            again[i] = was != null && (!startsWith(sh, was) || !sameLinks(sh, was)) && RECENTLY.equals(sh.heading) && RECENTLY.equals(was.heading);
             match[i] = was != null && (again[i] || startsWith(sh, was)) ? p++ : -1;
         }
         if (p < showing.size()) return false;
@@ -2988,6 +3113,70 @@ public class SearchActivity extends Activity {
     static boolean sameTitle(Result r, JSONObject o) {
         if (r.id != null && r.id.equals(o.optString("id", null))) return true;
         return SearchBrain.norm(r.title).equals(SearchBrain.norm(o.optString("title"))) && TextUtils.equals(r.year, o.optString("year"));
+    }
+
+    /**
+     * Library-only titles in Recently Searched checked against the saved list of your library.
+     * Jellyfin gives a title a new id when its file moves, and an id kept from before would open
+     * nothing and leave a grey card. Each is found again (by its TMDB id, else its name and year):
+     * its old id to its id now, or to "" when it has left the library. Only against a list fetched
+     * after the title was kept, as an older one can't know about a title added since. Off the main
+     * thread, as the list is read from disk when it has changed.
+     */
+    Map<String, String> libraryMoves() {
+        Map<String, String> moved = new HashMap<>();
+        long listedAt = Jellyfin.indexFile(this).lastModified();  // 0 when there's no list yet
+        List<String[]> listed = null;
+        try {
+            JSONArray a = new JSONArray(prefs().getString("titles", "[]"));
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.getJSONObject(i);
+                String id = o.optString("jellyfin", null);
+                if (!o.isNull("id") || id == null || o.optLong("at") >= listedAt) continue;
+                if (listed == null) listed = Jellyfin.owned(this);
+                if (listed.isEmpty()) break;  // signed out, or the list unreadable: nothing to go by
+                if (listing(listed, id) != null) continue;
+                String now = Jellyfin.find(listed, o.optString("title"), Suggestions.parseInt(o.optString("year")),
+                        "tv".equals(o.optString("type")), o.optInt("tmdbId"));
+                moved.put(id, now == null ? "" : now);
+            }
+        } catch (Exception e) {
+            return new HashMap<>();  // unreadable: left as it is
+        }
+        return moved;
+    }
+
+    /**
+     * The re-check's changes kept (a moved title under its id now, a departed one off the list),
+     * and Recently Searched shown again with them if it's on screen.
+     */
+    void movedInLibrary(Map<String, String> moved, int gen) {
+        if (isDestroyed()) return;
+        try {
+            JSONArray old = new JSONArray(prefs().getString("titles", "[]")), a = new JSONArray();
+            for (int i = 0; i < old.length(); i++) {
+                JSONObject o = old.getJSONObject(i);
+                String now = o.isNull("id") ? moved.get(o.optString("jellyfin")) : null;
+                if (now == null) a.put(o);
+                else if (!now.isEmpty()) a.put(o.put("jellyfin", now));
+            }
+            prefs().edit().putString("titles", a.toString()).apply();
+        } catch (Exception e) {
+            return;  // checked again next time
+        }
+        if (gen == generation && lastQuery.isEmpty() && !closing) show(landed);
+    }
+
+    /** The same changes made to titles already read, their pictures' addresses with them. */
+    void relink(List<Result> recents, Map<String, String> moved) {
+        if (moved.isEmpty()) return;
+        recents.removeIf(r -> r.id == null && "".equals(moved.get(r.jellyfin)));
+        for (Result r : recents) {
+            String now = r.id == null && r.jellyfin != null ? moved.get(r.jellyfin) : null;
+            if (now == null) continue;
+            r.jellyfin = now;
+            libraryArt(r);
+        }
     }
 
     /** A title opened from Search goes to the front of Recently Searched. */
