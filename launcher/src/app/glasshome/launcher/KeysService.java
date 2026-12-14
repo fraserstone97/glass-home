@@ -15,7 +15,9 @@ import android.view.accessibility.AccessibilityNodeInfo;
  * they do nothing once it is disabled: the app buttons open their apps again, and the Quick
  * Settings button opens Control Centre. The mic button opens Search, listening while it's held
  * (Glassfin's own Search while Glassfin is in front with nothing playing: GlassfinMic),
- * and Home pressed twice opens the App Switcher. Every other key passes straight through untouched.
+ * and Home pressed twice opens the App Switcher. While the Sleep Timer's last-minute warning is up
+ * (SleepWarning), the next button pressed keeps the TV on instead of reaching the app. Every other
+ * key passes straight through untouched; only the time of the last press is noted (pressedWithin).
  * Turned on over ADB (enabled_accessibility_services). It reads the screen only for a few seconds
  * after the Guide opens a BBC channel live, and only iPlayer's (pickIPlayerProfile).
  *
@@ -40,8 +42,16 @@ public class KeysService extends AccessibilityService {
 
     /** Running (bound by the system), so remote keys reach it: a trailer can count on Back (TrailerWatch). */
     static volatile boolean bound;
-    /** The service while it runs, for the Guide (the same process and thread). */
+    /** The service while it runs, for the Guide and the Sleep Timer's warning (the same process and thread). */
     static KeysService running;
+    /** When a remote button was last pressed (elapsedRealtime), 0 if none since start-up. */
+    static volatile long lastKeyAt;
+
+    /** A remote button was pressed within the last `ms`: someone is using the TV. */
+    static boolean pressedWithin(long ms) {
+        long at = lastKeyAt;
+        return at > 0 && android.os.SystemClock.elapsedRealtime() - at < ms;
+    }
 
     @Override
     protected void onServiceConnected() {
@@ -56,18 +66,38 @@ public class KeysService extends AccessibilityService {
         bound = false;
         running = null;
         stopWatching();
+        keptKey = -1;
+        SleepWarning.hide(true);  // its window goes with the service; the timer runs on without it
         SpeakerMute.detach();
         return super.onUnbind(i);
     }
 
     /** Back went down during a trailer, so its release is the trailer's too. */
     boolean backTaken;
+    /** The button that answered the Sleep Timer's warning: its repeats and release are the warning's too. */
+    int keptKey = -1;
 
     @Override
     protected boolean onKeyEvent(KeyEvent e) {
         int k = e.getKeyCode();
+        if (e.getAction() == KeyEvent.ACTION_DOWN) lastKeyAt = android.os.SystemClock.elapsedRealtime();
         // A button pressed while iPlayer asks who's watching: the choice is yours.
         if (watching && e.getAction() == KeyEvent.ACTION_DOWN) stopWatching();
+        if (k == keptKey) {
+            if (e.getAction() == KeyEvent.ACTION_UP) {
+                keptKey = -1;
+                return true;
+            }
+            if (e.getRepeatCount() > 0) return true;
+            keptKey = -1;  // pressed afresh (its release never came): an ordinary press again
+        }
+        if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0 && SleepWarning.up()) {
+            // "Turning off in 1 minute" is up: any button keeps the TV on, and goes no further, so
+            // it doesn't also pause, skip or open something in the app underneath.
+            keptKey = k;
+            SleepReceiver.setTimer(this, 0);  // which takes the warning down
+            return true;
+        }
         if (k == KeyEvent.KEYCODE_BACK) {
             // A trailer playing in YouTube from a title page: Back is back to the page, as from
             // Apple's player, rather than into YouTube's own pages.

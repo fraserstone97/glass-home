@@ -359,6 +359,7 @@ public class ControlCentreActivity extends Activity {
             g.add("timer", "Sleep Timer", this::timerState, this::showSleep);
             g.add("sparkles", "Screen Saver", null, v -> open(screenSaver(this)));
             g.add("shelf", "Home Screen", null, v -> openSettings());
+            firstTile = g.first;
             View back = g.titled(returnTo);
             returnTo = null;
             if (back != null) back.requestFocus();
@@ -374,13 +375,43 @@ public class ControlCentreActivity extends Activity {
     /** The app playing (or just paused) whose row is on the main page, and its play/pause button. */
     android.media.session.MediaController media;
     ImageView playPause;
+    /** The row's parts, kept to update in place: the next episode, the time left, the app closing. */
+    LinearLayout npRow;
+    TextView npTitle, npStatus;
+    ImageView npArt;
+    Progress npLine;
+    /** The app's name, the row's second line when there's nothing better. */
+    String npApp;
+    /** What the art was last made for (artKey), so metadata sent again for the same thing doesn't make it again. */
+    String npArtFor;
+    /** For fitting the status line: its type, and the width it has. */
+    android.text.TextPaint npPaint;
+    int npTextW;
+    /** Brings the status line and progress up to date and waits for the next minute (keepUpdated). */
+    Runnable npTick;
+    /** The main page's first tile, where focus goes if the row it was on goes. */
+    View firstTile;
     final android.media.session.MediaController.Callback mediaChanged = new android.media.session.MediaController.Callback() {
         @Override public void onPlaybackStateChanged(android.media.session.PlaybackState s) {
             showPlayState();
+            showProgress();  // paused, played on or moved: the time left is worked out afresh
+        }
+
+        @Override public void onMetadataChanged(android.media.MediaMetadata md) {
+            // The next episode, in the same app: the row follows it where it is.
+            if (media == null || npTitle == null) return;
+            String title = mediaWords(media, npApp)[0];
+            if (!title.contentEquals(npTitle.getText())) npTitle.setText(title);
+            String art = artKey(media);
+            if (npArt != null && !art.equals(npArtFor)) {
+                npArtFor = art;
+                npArt.setImageDrawable(mediaArt(media));
+            }
+            showProgress();
         }
 
         @Override public void onSessionDestroyed() {
-            showPlayState();
+            nowPlayingGone();
         }
     };
 
@@ -388,6 +419,8 @@ public class ControlCentreActivity extends Activity {
      * Now Playing, as at the top of tvOS's Control Centre: what an app is playing or has just
      * paused (Spotify behind Home, a film under the panel), its picture, name and app, with a
      * play/pause button beside it. The row opens the app; the button plays or pauses it where it is.
+     * When the app says how long it is, the second line is the time left and when it ends, over a
+     * thin progress line, both moved on once a minute at most.
      * Media sessions come through MediaListener (install.sh allows it); without that there's no row.
      */
     void nowPlayingRow() {
@@ -400,13 +433,38 @@ public class ControlCentreActivity extends Activity {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
         lp.bottomMargin = dp(GAP);
         body.addView(row, lp);
-        String app = appLabel(m.getPackageName());
-        String[] words = mediaWords(m, app);
+        npApp = appLabel(m.getPackageName());
+        String[] words = mediaWords(m, npApp);
         int h = dp(TILE_H), w = dp(2 * TILE_W + GAP) - h - dp(GAP);
-        View t = tile(row, w, h, null, mediaArt(m), words[0], () -> words[1], v -> openPlaying());
+        // The words' width: the tile less its padding and the art beside them (tile()).
+        npTextW = w - dp(14) - dp(12) - dp(34) - dp(10);
+        npPaint = new android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        npPaint.setTypeface(Ui.font(this, "regular"));
+        npPaint.setTextSize(10.5f * Ui.unit(this));
+        npArtFor = artKey(m);
+        View t = tile(row, w, h, null, mediaArt(m), words[0], this::nowPlayingStatus, v -> openPlaying());
         t.setTag("Now Playing");
+        npRow = row;
+        npTitle = madeTitle;
+        npStatus = madeStatus;
+        npArt = madeArt;
+        // The progress line, under the words, turning dark with them on the white plate.
+        npLine = new Progress(this);
+        LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(-1, dp(2));
+        pl.topMargin = dp(5);
+        madeWords.addView(npLine, pl);
+        Glass plate = (Glass) t.getBackground();
+        Glass.Tint words2 = plate.tint;
+        Progress line = npLine;
+        plate.tint = f -> {
+            words2.at(f);
+            line.tint(f);
+        };
+        line.tint(plate.getFocus());
+        npTick = keepUpdated(row, this::showProgressNow);
         space(row, dp(GAP));
         playPause = (ImageView) circle(row, h, "pause", v -> {
+            if (media == null) return;  // the app closed its player: the row is fading away
             android.media.session.PlaybackState s = media.getPlaybackState();
             if (s != null && playing(s)) media.getTransportControls().pause();
             else media.getTransportControls().play();
@@ -417,8 +475,165 @@ public class ControlCentreActivity extends Activity {
 
     void forgetMedia() {
         if (media != null) media.unregisterCallback(mediaChanged);
+        if (npRow != null && npTick != null) npRow.removeCallbacks(npTick);
         media = null;
         playPause = null;
+        npRow = null;
+        npTitle = null;
+        npStatus = null;
+        npArt = null;
+        npLine = null;
+        npTick = null;
+        npArtFor = null;
+    }
+
+    /**
+     * The app closed its player: the row fades away, and if focus was on it, it moves to the first
+     * tile first, so it's never left on something that's going.
+     */
+    void nowPlayingGone() {
+        LinearLayout row = npRow;
+        View f = getCurrentFocus();
+        boolean focused = false;
+        for (View v = f; v != null && !focused; v = v.getParent() instanceof View ? (View) v.getParent() : null) {
+            focused = v == row;
+        }
+        forgetMedia();
+        if (row == null || !row.isAttachedToWindow()) return;
+        if (focused && firstTile != null) firstTile.requestFocus();
+        row.setDescendantFocusability(android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS);  // not to be landed on as it goes
+        row.forceHasOverlappingRendering(false);  // fades part by part, without an off-screen pass
+        row.animate().alpha(0f).setDuration(200).setInterpolator(MainActivity.EASE)
+                .withEndAction(() -> row.setVisibility(View.GONE)).start();
+    }
+
+    /** The status line and progress, worked out again now, and the next update timed from there. */
+    void showProgress() {
+        if (npRow == null || npTick == null || !npRow.isAttachedToWindow()) return;
+        npRow.removeCallbacks(npTick);
+        npTick.run();
+    }
+
+    /** Sets the status line and progress; returns how long until either would next change (ms). */
+    long showProgressNow() {
+        if (media == null || npStatus == null) return 0;
+        String text = nowPlayingStatus();
+        if (!text.contentEquals(npStatus.getText())) npStatus.setText(text);
+        long d = SleepReceiver.durationMs(media), pos = SleepReceiver.positionMs(media);
+        boolean known = d > 0 && pos >= 0;
+        if (npLine != null) {
+            npLine.setVisibility(known ? View.VISIBLE : View.GONE);
+            if (known) npLine.set(Math.min(1f, pos / (float) d));
+        }
+        if (!known) return 0;
+        android.media.session.PlaybackState s = media.getPlaybackState();
+        return untilNextMinute(SleepReceiver.leftMs(media), SleepReceiver.endsInMs(media),
+                s != null && SleepReceiver.advancing(s));
+    }
+
+    /**
+     * The row's second line: "38 min left · Ends 22:41" (the TV's 12- or 24-hour time) when the app
+     * says how long it is, without "left" if that won't fit; the show, artist or app otherwise.
+     */
+    String nowPlayingStatus() {
+        android.media.session.MediaController m = media;
+        if (m == null) return "";
+        long left = SleepReceiver.leftMs(m), endsIn = SleepReceiver.endsInMs(m);
+        if (left <= 0 || endsIn < 0) return mediaWords(m, npApp)[1];
+        String time = howLong(left), ends = " · Ends " + clockTime(System.currentTimeMillis() + endsIn);
+        String full = time + " left" + ends;
+        return npPaint == null || npPaint.measureText(full) <= npTextW ? full : time + ends;
+    }
+
+    /** "38 min", "1 hr", "1 hr 12 min": whole minutes, rounded up, so it never says 0 while something's left. */
+    static String howLong(long ms) {
+        long min = Math.max(1, (ms + 59_999) / 60_000);
+        if (min < 60) return min + " min";
+        return min / 60 + " hr" + (min % 60 > 0 ? " " + min % 60 + " min" : "");
+    }
+
+    /** A time of day as the panel's clock shows it: 22:41, or 10:41 PM, to the nearest minute. */
+    String clockTime(long at) {
+        boolean h24 = android.text.format.DateFormat.is24HourFormat(this);
+        return android.text.format.DateFormat.format(h24 ? "H:mm" : "h:mm a", at + 30_000).toString()
+                .toUpperCase(Locale.getDefault());
+    }
+
+    /**
+     * How long until a line showing whole minutes left and an end time changes (ms): while playing,
+     * when the minutes left next tick down; while paused, when the end time moves on the clock.
+     */
+    static long untilNextMinute(long left, long endsIn, boolean advancing) {
+        if (advancing) {
+            long r = left % 60_000;
+            return (r == 0 ? 60_000 : r) + 20;
+        }
+        return 60_000 - (System.currentTimeMillis() + endsIn + 30_000) % 60_000 + 20;
+    }
+
+    /**
+     * Keeps something on a tile up to date while it's on screen, with nothing ticking in between:
+     * `update` sets it and says how long until it next changes (ms), or 0 to stop. Returns the
+     * update, to run again early when something changes (remove it from the view first).
+     */
+    Runnable keepUpdated(View v, java.util.function.LongSupplier update) {
+        Runnable tick = new Runnable() {
+            @Override
+            public void run() {
+                long next = update.getAsLong();
+                if (next > 0) v.postDelayed(this, next);
+            }
+        };
+        v.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(View x) {
+                x.removeCallbacks(tick);
+                tick.run();
+            }
+
+            @Override
+            public void onViewDetachedFromWindow(View x) {
+                x.removeCallbacks(tick);
+            }
+        });
+        if (v.isAttachedToWindow()) tick.run();
+        return tick;
+    }
+
+    /**
+     * Now Playing's progress: a hairline track with the part played filled in, white on the glass
+     * and dark on the white plate. One small view with no layer of its own, redrawn only when the
+     * filled part grows by a pixel or focus changes its colour.
+     */
+    static final class Progress extends View {
+        final android.graphics.Paint track = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        final android.graphics.Paint fill = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        float done;
+
+        Progress(Context c) {
+            super(c);
+            forceHasOverlappingRendering(false);
+        }
+
+        void set(float f) {
+            int w = getWidth();
+            if (w > 0 && Math.round(f * w) == Math.round(done * w)) return;
+            done = f;
+            invalidate();
+        }
+
+        void tint(float focus) {
+            track.setColor((int) EV.evaluate(focus, 0x40FFFFFF, 0x331C1C1E));
+            fill.setColor((int) EV.evaluate(focus, Color.WHITE, INK));
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(android.graphics.Canvas c) {
+            float w = getWidth(), h = getHeight(), r = h / 2f;
+            c.drawRoundRect(0, 0, w, h, r, r, track);
+            if (done > 0) c.drawRoundRect(0, 0, Math.max(h, w * done), h, r, r, fill);
+        }
     }
 
     /** The button shows what it will do: pause while playing, play while paused. */
@@ -460,17 +675,42 @@ public class ControlCentreActivity extends Activity {
         return paused;
     }
 
-    /** The title, and below it the artist or the show, else the app; the app's name alone when there's no title. */
+    /** A subtitle that's only a year (a film's, from some apps): no better than the app's name. */
+    static final java.util.regex.Pattern YEAR = java.util.regex.Pattern.compile("(19|20)\\d\\d");
+    /** An episode as apps write it ("S1E2 - Name", "S01 E02: Name", "S1 E2-E3"). */
+    static final java.util.regex.Pattern EPISODE = java.util.regex.Pattern.compile(
+            "[Ss](\\d{1,4})\\s*[Ee](\\d{1,4})(?:-[Ee]?(\\d{1,4}))?(?:\\s*[-\u2013\u2014:\u00b7|]\\s*(.*))?");
+
+    /**
+     * The title, and below it the artist or the show, else the app; the app's name alone when there's
+     * no title. A subtitle that's just a year counts as none, and an episode reads as Apple writes it.
+     */
     static String[] mediaWords(android.media.session.MediaController m, String app) {
         android.media.MediaMetadata md = m.getMetadata();
         String title = null, sub = null;
         if (md != null) {
             title = first(md, android.media.MediaMetadata.METADATA_KEY_DISPLAY_TITLE, android.media.MediaMetadata.METADATA_KEY_TITLE);
-            sub = first(md, android.media.MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, android.media.MediaMetadata.METADATA_KEY_ARTIST,
-                    android.media.MediaMetadata.METADATA_KEY_ALBUM_ARTIST);
+            for (String k : new String[]{android.media.MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE,
+                    android.media.MediaMetadata.METADATA_KEY_ARTIST, android.media.MediaMetadata.METADATA_KEY_ALBUM_ARTIST}) {
+                String v = first(md, k);
+                if (v != null && !YEAR.matcher(v).matches()) {
+                    sub = episodeWords(v);
+                    break;
+                }
+            }
         }
         if (title == null) return new String[]{app, "Now Playing"};
         return new String[]{title, sub != null && !sub.equals(title) ? sub : app};
+    }
+
+    /** "S1E2 - Name" as "S1, E2: Name" (and "S1, E2–3" for a double episode); anything else as it is. */
+    static String episodeWords(String s) {
+        java.util.regex.Matcher m = EPISODE.matcher(s);
+        if (!m.matches()) return s;
+        String w = "S" + Integer.parseInt(m.group(1)) + ", E" + Integer.parseInt(m.group(2))
+                + (m.group(3) != null ? "\u2013" + Integer.parseInt(m.group(3)) : "");
+        String name = m.group(4) == null ? "" : m.group(4).trim();
+        return name.isEmpty() ? w : w + ": " + name;
     }
 
     static String first(android.media.MediaMetadata md, String... keys) {
@@ -483,27 +723,47 @@ public class ControlCentreActivity extends Activity {
 
     /** The playing thing's own picture (album art, a show's still), else the app's icon. */
     Drawable mediaArt(android.media.session.MediaController m) {
-        android.media.MediaMetadata md = m.getMetadata();
-        if (md != null) {
-            for (String k : new String[]{android.media.MediaMetadata.METADATA_KEY_DISPLAY_ICON,
-                    android.media.MediaMetadata.METADATA_KEY_ART, android.media.MediaMetadata.METADATA_KEY_ALBUM_ART}) {
-                android.graphics.Bitmap b = md.getBitmap(k);
-                if (b != null && b.getWidth() > 0 && b.getHeight() > 0) {
-                    // Drawn at 34 dp: scaled once here, not from a 640 px original every frame.
-                    int s = dp(34);
-                    int side = Math.min(b.getWidth(), b.getHeight());
-                    android.graphics.Bitmap sq = android.graphics.Bitmap.createBitmap(b, (b.getWidth() - side) / 2,
-                            (b.getHeight() - side) / 2, side, side);
-                    return new android.graphics.drawable.BitmapDrawable(getResources(),
-                            android.graphics.Bitmap.createScaledBitmap(sq, s, s, true));
-                }
-            }
-        }
+        android.graphics.Bitmap b = artBitmap(m);
+        if (b != null) return squareArt(b);
         try {
             return getPackageManager().getApplicationIcon(m.getPackageName());
         } catch (PackageManager.NameNotFoundException e) {
             return null;
         }
+    }
+
+    /**
+     * Which art the row shows: what's playing and the size of its picture. Every update comes from
+     * the app as a new copy of the picture, so the copy itself can't say whether it's changed.
+     */
+    static String artKey(android.media.session.MediaController m) {
+        android.graphics.Bitmap b = artBitmap(m);
+        return SleepReceiver.mediaId(m) + "|" + (b == null ? "-" : b.getWidth() + "x" + b.getHeight());
+    }
+
+    /** The picture an app gives with what it's playing, or null. */
+    static android.graphics.Bitmap artBitmap(android.media.session.MediaController m) {
+        android.media.MediaMetadata md = m.getMetadata();
+        if (md == null) return null;
+        for (String k : new String[]{android.media.MediaMetadata.METADATA_KEY_DISPLAY_ICON,
+                android.media.MediaMetadata.METADATA_KEY_ART, android.media.MediaMetadata.METADATA_KEY_ALBUM_ART}) {
+            android.graphics.Bitmap b = md.getBitmap(k);
+            if (b != null && b.getWidth() > 0 && b.getHeight() > 0) return b;
+        }
+        return null;
+    }
+
+    /**
+     * Its middle square at the 34 dp it's drawn at: cut and scaled in one step, with no full-size
+     * copy in between, rather than scaled from a 640 px original every frame.
+     */
+    Drawable squareArt(android.graphics.Bitmap b) {
+        int s = dp(34);
+        int side = Math.min(b.getWidth(), b.getHeight());
+        android.graphics.Matrix scale = new android.graphics.Matrix();
+        scale.setScale(s / (float) side, s / (float) side);
+        return new android.graphics.drawable.BitmapDrawable(getResources(), android.graphics.Bitmap.createBitmap(b,
+                (b.getWidth() - side) / 2, (b.getHeight() - side) / 2, side, side, scale, true));
     }
 
     String appLabel(String pkg) {
@@ -567,6 +827,22 @@ public class ControlCentreActivity extends Activity {
         int running = SleepReceiver.timerChoice(this);
         if (SleepReceiver.timerLeftMs(this) > 0) g.add(null, "Turn Off", null, v -> setSleep(0));
         View focus = null;
+        // When what's playing ends, as tvOS offers: only when the app says how long it is and
+        // there's more than a minute to go. Its "in 38 min" moves on with the minutes.
+        android.media.session.MediaController playing = playingNow();
+        if (playing != null && SleepReceiver.endsInMs(playing) > SleepReceiver.END_MIN_MS) {
+            View t = g.add(null, "When This Ends", () -> endsIn(playing), v -> setSleepAtEnd(playing));
+            TextView status = madeStatus;
+            keepUpdated(t, () -> {
+                long e = SleepReceiver.endsInMs(playing);
+                if (e < 0) return 0;  // the app has closed: it stays as it was
+                String text = endsIn(playing);
+                if (!text.contentEquals(status.getText())) status.setText(text);
+                android.media.session.PlaybackState s = playing.getPlaybackState();
+                return untilNextMinute(e, e, s != null && SleepReceiver.advancing(s));
+            });
+            if (running == SleepReceiver.END) focus = t;
+        }
         for (int i = 0; i < SLEEP_MINUTES.length; i++) {
             int m = SLEEP_MINUTES[i];
             View t = g.add(null, SLEEP_NAMES[i], null, v -> setSleep(m));
@@ -575,8 +851,20 @@ public class ControlCentreActivity extends Activity {
         (focus != null ? focus : g.first).requestFocus();
     }
 
+    /** "in 38 min": how long by the clock until what's playing ends. */
+    static String endsIn(android.media.session.MediaController m) {
+        return "in " + howLong(Math.max(0, SleepReceiver.endsInMs(m)));
+    }
+
     void setSleep(int minutes) {
         SleepReceiver.setTimer(this, minutes);
+        showMain(-1);
+    }
+
+    /** The TV turns off when what's playing now ends (SleepReceiver.atEnd follows it from there). */
+    void setSleepAtEnd(android.media.session.MediaController m) {
+        long e = SleepReceiver.endsInMs(m);
+        if (e >= 0) SleepReceiver.setTimerAt(this, System.currentTimeMillis() + e, m.getPackageName(), SleepReceiver.mediaId(m));
         showMain(-1);
     }
 
@@ -780,6 +1068,11 @@ public class ControlCentreActivity extends Activity {
         String get();
     }
 
+    /** The parts of the tile tile() made last, for the few tiles that change in place (Now Playing, When This Ends). */
+    TextView madeTitle, madeStatus;
+    ImageView madeArt;
+    LinearLayout madeWords;
+
     /**
      * A control, as tvOS 26's Control Centre draws them: a glass capsule with its glyph on the left,
      * then its name with its state below. Text only (no glyph) for a sub-page's choices.
@@ -804,14 +1097,14 @@ public class ControlCentreActivity extends Activity {
         boolean timing = "timer".equals(glyph) && SleepReceiver.timerLeftMs(this) > 0;
         int[] tone = "wifi".equals(glyph) && named(now) ? new int[]{BLUE, BLUE}
                 : timing ? new int[]{CYAN, CYAN_ON_WHITE} : new int[]{Color.WHITE, INK};
-        ImageView gi = null;
+        ImageView gi = null, ai = null;
         if (glyph != null) {
             gi = new ImageView(this);
             gi.setImageBitmap(Glyphs.get(glyph, dp(16), Color.WHITE));
             gi.setColorFilter(tone[0]);
             t.addView(gi, new LinearLayout.LayoutParams(dp(16), dp(16)));
         } else if (art != null) {
-            ImageView ai = new ImageView(this);
+            ai = new ImageView(this);
             ai.setImageDrawable(art);
             ai.setScaleType(ImageView.ScaleType.CENTER_CROP);
             int r = dp(8);
@@ -880,6 +1173,10 @@ public class ControlCentreActivity extends Activity {
             if (sub != null && !isFinishing()) sub.setText(status.get());
         });
         parent.addView(t, new LinearLayout.LayoutParams(w, h));
+        madeTitle = tt;
+        madeStatus = sub;
+        madeArt = ai;
+        madeWords = words;
         return t;
     }
 
@@ -951,9 +1248,11 @@ public class ControlCentreActivity extends Activity {
     /**
      * Where the TV's sound is going: the output Android routes films and music to, named as the TV
      * names it. What's on the far end of HDMI ARC (speakers, a soundbar, an amplifier) is known
-     * only to the TV's system apps, so it's called by its connection, not guessed at.
+     * only to the TV's system apps, so it's called by its connection, not guessed at; except for
+     * speakers SpeakerMute follows, which go by their own name while they're answering.
      */
     String audioOutput() {
+        String speakers = SpeakerMute.name();
         android.media.AudioManager am = getSystemService(android.media.AudioManager.class);
         java.util.List<android.media.AudioDeviceInfo> to = null;
         if (android.os.Build.VERSION.SDK_INT >= 33) {
@@ -975,6 +1274,7 @@ public class ControlCentreActivity extends Activity {
         StringBuilder s = new StringBuilder();
         for (android.media.AudioDeviceInfo d : to) {
             String n = outputName(d);
+            if (n != null && speakers != null && SpeakerMute.external(d)) n = speakers;
             if (n == null || s.indexOf(n) >= 0) continue;
             if (s.length() > 0) s.append(" + ");  // the TCL's dual modes: TV speakers and optical at once
             s.append(n);
