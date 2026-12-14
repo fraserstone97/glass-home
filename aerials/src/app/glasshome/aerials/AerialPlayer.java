@@ -17,6 +17,7 @@ import android.os.Looper;
 import android.os.Process;
 import android.os.SystemClock;
 import android.util.DisplayMetrics;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -85,6 +86,15 @@ final class AerialPlayer {
     /** How long after a session's first fade-up the next session's opener is fetched: well clear of its start. */
     static final int OPENER_AFTER = 15000;
 
+    /** Each close is logged under this tag: how long after it began the players still held were let go. */
+    static final String TAG = "GlassAerials";
+    /**
+     * A development check, off unless asked for with `adb shell setprop log.tag.GlassAerialsLetGo
+     * DEBUG`: a close lets go of the clip on screen at once as well, to see on the TV whether its
+     * last frame stays up through the close fade without its player.
+     */
+    static final String LET_GO = "GlassAerialsLetGo";
+
     static final class Clip {
         String url, name;
         /** The file's length in bytes (aerials.json). */
@@ -135,6 +145,9 @@ final class AerialPlayer {
     int failures;
     /** Not before this (uptime) does tick load the next clip again, after one that failed. */
     long retryAt;
+    /** When (uptime) the close began, or 0; and how many players it let go of straight away. */
+    long closedAt;
+    int letGoAtOnce;
     /**
      * dissolving: the next clip is dissolving in over the live one; skipping: Right has asked for
      * the next clip now; fadingOut: the live clip is fading to black, the next not being ready;
@@ -332,18 +345,33 @@ final class AerialPlayer {
     /**
      * Holds the picture still, for the system's fade back to where you were (a black curtain
      * here made a press look like black, then Home); stop() lets the players go once it's over.
+     * A clip loading unseen for later goes at once, though, with its 4K decoder and its download:
+     * the window can take seconds to go, and the app you return to wants the decoder now.
      */
     void pause() {
         playing = false;
+        closedAt = SystemClock.uptimeMillis();
+        letGoAtOnce = 0;
+        // Mid-dissolve both clips are on screen; otherwise only the live one is.
+        boolean both = dissolving;
         halt();
         for (Deck d : decks) {
-            if (d == null || d.mp == null) continue;
+            if (d == null || d.mp == null || (d != live && !both)) continue;
             try {
                 // A player that hasn't started can't pause: that would put it in error.
                 if (d.mp.isPlaying()) d.mp.pause();
             } catch (IllegalStateException ignored) {
                 // between states: stop() lets it go
             }
+        }
+        if (both) return;
+        boolean all = Log.isLoggable(LET_GO, Log.DEBUG);
+        for (Deck d : decks) {
+            if (d == null || (d == live && !all)) continue;
+            if (d.mp != null) letGoAtOnce++;
+            // Safe while it is still preparing: its download closes first, and reset's complaint
+            // about a player between states is caught.
+            d.release();
         }
     }
 
@@ -364,8 +392,19 @@ final class AerialPlayer {
     /** halt(), and both players let go. */
     void reset() {
         halt();
-        for (Deck d : decks) if (d != null) d.release();
+        int held = 0;
+        for (Deck d : decks) {
+            if (d == null) continue;
+            if (d.mp != null) held++;
+            d.release();
+        }
         live = null;
+        // After a close, the first of stop() and a surface going is when the rest went.
+        if (closedAt > 0) {
+            Log.i(TAG, "closed: " + letGoAtOnce + " player(s) let go at once, " + held + " more "
+                    + (SystemClock.uptimeMillis() - closedAt) + " ms later");
+            closedAt = 0;
+        }
     }
 
     // ---------------------------------------------------------------- clips
