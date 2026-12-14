@@ -1997,6 +1997,8 @@ public class SearchActivity extends Activity {
         show(kept == null ? new ArrayList<>() : kept);
         boolean fresh = kept != null && System.currentTimeMillis() - popularAt < POPULAR_MS;
         running = searches.submit(() -> {
+            Map<String, String> moved = libraryMoves();
+            if (!moved.isEmpty()) ui.post(() -> movedInLibrary(moved, gen));
             List<SearchBrain.Shelf> got = kept;
             if (!fresh) {
                 try {
@@ -2028,7 +2030,9 @@ public class SearchActivity extends Activity {
             // Popular fetched again behind the one from memory is for the next visit's pictures.
             List<SearchBrain.Shelf> shown = kept != null ? kept : got;
             List<SearchBrain.Shelf> onScreen = new ArrayList<>();
-            onScreen.add(new SearchBrain.Shelf(RECENTLY, recentTitles()));
+            List<Result> recents = recentTitles();
+            relink(recents, moved);  // whether or not the main thread has saved the change yet
+            onScreen.add(new SearchBrain.Shelf(RECENTLY, recents));
             browseArt(gen, shown);
             posters(gen, onScreen);
         });
@@ -2094,18 +2098,20 @@ public class SearchActivity extends Activity {
         }
         if (mine.isEmpty()) return front;
         List<Result> rest = shelves.isEmpty() ? new ArrayList<>() : shelves.get(0).items;
+        List<String[]> listed = null;
         for (String[] m : mine) {
             if (SearchBrain.matchScore(q, m[1]) < SearchBrain.enough(q)) continue;
             int y = Suggestions.parseInt(m[2]);
             if (year > 0 && y > 0 && Math.abs(y - year) > 1) continue;  // "dune 2021": not Part Two
-            Result same = null;
-            for (Result r : rest) {
-                int ry = Suggestions.parseInt(r.year == null ? "" : r.year);
-                if (SearchBrain.norm(r.title).equals(SearchBrain.norm(m[1])) && (y == 0 || ry == 0 || Math.abs(y - ry) <= 1)) {
-                    same = r;
-                    break;
-                }
+            // Its TMDB id: the library's answer carries it when asked for its provider ids (after
+            // the name, year and kind); otherwise the saved list of your library has it, by its id.
+            int tmdb = m.length > 4 ? Suggestions.parseInt(m[4]) : 0;
+            if (tmdb <= 0) {
+                if (listed == null) listed = Jellyfin.owned(this);
+                String[] t = listing(listed, m[0]);
+                tmdb = t == null ? 0 : Suggestions.parseInt(t[4]);
             }
+            Result same = onServices(rest, m, y, tmdb);
             if (same != null) {
                 rest.remove(same);
             } else {
@@ -2113,6 +2119,7 @@ public class SearchActivity extends Activity {
                 same.title = m[1];
                 same.year = y > 0 ? String.valueOf(y) : "";
                 same.type = m[3];
+                same.tmdbId = tmdb;  // kept with it in Recently Searched, to find it again if it moves
             }
             same.jellyfin = m[0];
             if (same.id == null) libraryArt(same);
@@ -2120,6 +2127,29 @@ public class SearchActivity extends Activity {
         }
         if (!shelves.isEmpty() && shelves.get(0).items.isEmpty()) shelves.remove(0);
         return front;
+    }
+
+    /**
+     * The service's result that is this title from your library [m]: by TMDB id and kind first,
+     * whatever each calls it ("The Office (UK)" and "The Office"), then by name and year (a year
+     * either side, as release dates differ).
+     */
+    static Result onServices(List<Result> rest, String[] m, int y, int tmdb) {
+        if (tmdb > 0) {
+            for (Result r : rest) if (r.tmdbId == tmdb && m[3].equals(r.type)) return r;
+        }
+        String name = SearchBrain.norm(m[1]);
+        for (Result r : rest) {
+            int ry = Suggestions.parseInt(r.year == null ? "" : r.year);
+            if (SearchBrain.norm(r.title).equals(name) && (y == 0 || ry == 0 || Math.abs(y - ry) <= 1)) return r;
+        }
+        return null;
+    }
+
+    /** A title's line in the saved list of your library, by its id there; null when it isn't listed. */
+    static String[] listing(List<String[]> listed, String id) {
+        for (String[] t : listed) if (t[0].equals(id)) return t;
+        return null;
     }
 
     /** A title only in your library: its pictures from there. */
@@ -2340,6 +2370,14 @@ public class SearchActivity extends Activity {
         return true;
     }
 
+    /** The same titles in a and b open the same copies in your library (a moved one has a new id). */
+    static boolean sameLinks(SearchBrain.Shelf a, SearchBrain.Shelf b) {
+        for (int k = 0; k < Math.min(a.items.size(), b.items.size()); k++) {
+            if (!TextUtils.equals(a.items.get(k).jellyfin, b.items.get(k).jellyfin)) return false;
+        }
+        return true;
+    }
+
     /** Results that arrive while the page is still arriving wait for it: after its first frame, until enterEnd (uptime ms). */
     boolean entering;
     long enterEnd;
@@ -2537,7 +2575,7 @@ public class SearchActivity extends Activity {
         int p = 0;
         for (int i = 0; i < next.size(); i++) {
             SearchBrain.Shelf sh = next.get(i), was = p < showing.size() ? showing.get(p) : null;
-            again[i] = was != null && !startsWith(sh, was) && RECENTLY.equals(sh.heading) && RECENTLY.equals(was.heading);
+            again[i] = was != null && (!startsWith(sh, was) || !sameLinks(sh, was)) && RECENTLY.equals(sh.heading) && RECENTLY.equals(was.heading);
             match[i] = was != null && (again[i] || startsWith(sh, was)) ? p++ : -1;
         }
         if (p < showing.size()) return false;
@@ -3075,6 +3113,70 @@ public class SearchActivity extends Activity {
     static boolean sameTitle(Result r, JSONObject o) {
         if (r.id != null && r.id.equals(o.optString("id", null))) return true;
         return SearchBrain.norm(r.title).equals(SearchBrain.norm(o.optString("title"))) && TextUtils.equals(r.year, o.optString("year"));
+    }
+
+    /**
+     * Library-only titles in Recently Searched checked against the saved list of your library.
+     * Jellyfin gives a title a new id when its file moves, and an id kept from before would open
+     * nothing and leave a grey card. Each is found again (by its TMDB id, else its name and year):
+     * its old id to its id now, or to "" when it has left the library. Only against a list fetched
+     * after the title was kept, as an older one can't know about a title added since. Off the main
+     * thread, as the list is read from disk when it has changed.
+     */
+    Map<String, String> libraryMoves() {
+        Map<String, String> moved = new HashMap<>();
+        long listedAt = Jellyfin.indexFile(this).lastModified();  // 0 when there's no list yet
+        List<String[]> listed = null;
+        try {
+            JSONArray a = new JSONArray(prefs().getString("titles", "[]"));
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.getJSONObject(i);
+                String id = o.optString("jellyfin", null);
+                if (!o.isNull("id") || id == null || o.optLong("at") >= listedAt) continue;
+                if (listed == null) listed = Jellyfin.owned(this);
+                if (listed.isEmpty()) break;  // signed out, or the list unreadable: nothing to go by
+                if (listing(listed, id) != null) continue;
+                String now = Jellyfin.find(listed, o.optString("title"), Suggestions.parseInt(o.optString("year")),
+                        "tv".equals(o.optString("type")), o.optInt("tmdbId"));
+                moved.put(id, now == null ? "" : now);
+            }
+        } catch (Exception e) {
+            return new HashMap<>();  // unreadable: left as it is
+        }
+        return moved;
+    }
+
+    /**
+     * The re-check's changes kept (a moved title under its id now, a departed one off the list),
+     * and Recently Searched shown again with them if it's on screen.
+     */
+    void movedInLibrary(Map<String, String> moved, int gen) {
+        if (isDestroyed()) return;
+        try {
+            JSONArray old = new JSONArray(prefs().getString("titles", "[]")), a = new JSONArray();
+            for (int i = 0; i < old.length(); i++) {
+                JSONObject o = old.getJSONObject(i);
+                String now = o.isNull("id") ? moved.get(o.optString("jellyfin")) : null;
+                if (now == null) a.put(o);
+                else if (!now.isEmpty()) a.put(o.put("jellyfin", now));
+            }
+            prefs().edit().putString("titles", a.toString()).apply();
+        } catch (Exception e) {
+            return;  // checked again next time
+        }
+        if (gen == generation && lastQuery.isEmpty() && !closing) show(landed);
+    }
+
+    /** The same changes made to titles already read, their pictures' addresses with them. */
+    void relink(List<Result> recents, Map<String, String> moved) {
+        if (moved.isEmpty()) return;
+        recents.removeIf(r -> r.id == null && "".equals(moved.get(r.jellyfin)));
+        for (Result r : recents) {
+            String now = r.id == null && r.jellyfin != null ? moved.get(r.jellyfin) : null;
+            if (now == null) continue;
+            r.jellyfin = now;
+            libraryArt(r);
+        }
     }
 
     /** A title opened from Search goes to the front of Recently Searched. */
