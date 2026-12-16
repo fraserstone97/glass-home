@@ -225,7 +225,7 @@ final class GuideData {
     }
 
     /** BBC's "subtitle" is often just the date (1/12/2026); that's on screen already. */
-    static final Pattern BBC_DATE = Pattern.compile("\\d{1,2}/\\d{1,2}/\\d{4}");
+    static final Pattern BBC_DATE_AT_END = Pattern.compile("[:\\-\u2013]?\\s*\\d{1,2}/\\d{1,2}/\\d{4}$");
 
     /** A day's programmes by channel id, for the channels kept: the others' programmes aren't read. */
     static Map<String, List<Show>> parseDay(JSONObject day, Set<String> keep) throws Exception {
@@ -263,9 +263,10 @@ final class GuideData {
                 }
                 String pid = e.optString("program_id", "");
                 s.programId = pid.isEmpty() ? null : pid;
-                String sub = e.optString("secondary_title", "");
-                // Not the date (BBC), and not the title again (films repeat it there).
-                s.subtitle = BBC_DATE.matcher(sub).matches() || sub.equalsIgnoreCase(s.title) ? "" : sub;
+                // Without BBC's date ("Late News: 16/12/2026" is "Late News"; the date alone is nothing),
+                // and not the title again (films repeat it there).
+                String sub = BBC_DATE_AT_END.matcher(e.optString("secondary_title", "")).replaceFirst("").trim();
+                s.subtitle = sub.equalsIgnoreCase(s.title) ? "" : sub;
                 String img = e.optString("image_url", "");
                 if (img.isEmpty()) img = e.optString("fallback_image_url", "");
                 s.image = img.isEmpty() ? null : img.replace("http://", "https://");

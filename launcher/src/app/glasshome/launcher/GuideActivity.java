@@ -107,7 +107,7 @@ public class GuideActivity extends Activity {
     float unit;
     int screenW, screenH;
     Grid grid;
-    TextView channelLine, title, meta, subtitle, action, liveBadge, upNext;
+    TextView channelLine, title, meta, subtitle, action, liveBadge;
     /** Tags after the times (Film, CC, AD, SL, HD): outlined like Glassfin's rating box. */
     LinearLayout chips;
     /** How far through a live programme is, after its time left. */
@@ -305,7 +305,7 @@ public class GuideActivity extends Activity {
         text.addView(subtitle, sl);
         FrameLayout.LayoutParams textLp = new FrameLayout.LayoutParams(u(460), -2, Gravity.TOP | Gravity.START);
         textLp.leftMargin = u(40);
-        textLp.topMargin = u(30);
+        textLp.topMargin = u(34);
         root.addView(text, textLp);
 
         // What OK does, in a glass capsule under the words (it isn't a button: OK is pressed on the grid).
@@ -314,28 +314,18 @@ public class GuideActivity extends Activity {
         pill.setGravity(Gravity.CENTER_VERTICAL);
         pill.setPadding(u(11), 0, u(13), 0);
         pill.setBackground(new Glass(u(13), Math.max(1f, unit * 0.6f), Glass.REGULAR));
-        ImageView play = new ImageView(this);
-        play.setImageBitmap(Glyphs.get("play", u(10.5f), Color.WHITE));
-        pill.addView(play, new LinearLayout.LayoutParams(u(10.5f), u(10.5f)));
+        actionIcon = new ImageView(this);
+        actionIcon.setImageBitmap(Glyphs.get("play", u(10.5f), Color.WHITE));
+        pill.addView(actionIcon, new LinearLayout.LayoutParams(u(10.5f), u(10.5f)));
         action = label(11.5f, "semibold", Color.WHITE, 1);
         LinearLayout.LayoutParams al = new LinearLayout.LayoutParams(-2, -2);
         al.leftMargin = u(5);
         pill.addView(action, al);
         actionPill = pill;
-        // Beside it: what's on next, or how long until it starts.
-        LinearLayout actionRow = new LinearLayout(this);
-        actionRow.setOrientation(LinearLayout.HORIZONTAL);
-        actionRow.setGravity(Gravity.CENTER_VERTICAL);
-        actionRow.setClipChildren(false);
-        actionRow.addView(pill, new LinearLayout.LayoutParams(-2, u(26)));
-        upNext = label(11, "medium", 0x80FFFFFF, 1);
-        LinearLayout.LayoutParams ul = new LinearLayout.LayoutParams(-2, -2);
-        ul.leftMargin = u(12);
-        actionRow.addView(upNext, ul);
-        FrameLayout.LayoutParams pl = new FrameLayout.LayoutParams(u(640), u(28), Gravity.TOP | Gravity.START);
+        FrameLayout.LayoutParams pl = new FrameLayout.LayoutParams(-2, u(26), Gravity.TOP | Gravity.START);
         pl.leftMargin = u(40);
-        pl.topMargin = u(142);
-        root.addView(actionRow, pl);
+        pl.topMargin = u(153);
+        root.addView(pill, pl);
 
         TextClock clock = new TextClock(this);
         clock.setFormat12Hour("HH:mm");
@@ -404,7 +394,6 @@ public class GuideActivity extends Activity {
             liveBadge.setVisibility(View.GONE);
             progress.setVisibility(View.GONE);
             chips.removeAllViews();
-            upNext.setText("");
             subtitle.setText("");
             setAction(!installed(ch) ? "Get " + ch.app : "com.channel5.my5".equals(ch.pkg) ? "Open My5" : "Watch Live");
             showArt(null);
@@ -418,6 +407,9 @@ public class GuideActivity extends Activity {
         if (live) {
             long left = (s.end - now + 59_999) / 60_000;
             m.append("  \u00b7  ").append(minutes(left)).append(" left");
+        } else if (s.start > now && s.start - now < 12 * GuideData.HOUR) {
+            long in = (s.start - now + 59_999) / 60_000;
+            m.append("  \u00b7  Starts in ").append(minutes(in));
         } else {
             m.append("  \u00b7  ").append(minutes((s.end - s.start) / 60_000));
         }
@@ -429,17 +421,6 @@ public class GuideActivity extends Activity {
             FrameLayout.LayoutParams fl = (FrameLayout.LayoutParams) progressFill.getLayoutParams();
             fl.width = Math.max(u(2), Math.round(u(44) * Math.min(1f, p)));
             progressFill.setLayoutParams(fl);
-        }
-        // Beside the capsule: what's on next (live), or how soon it starts (later today).
-        if (live) {
-            int i = ch.shows.indexOf(s);
-            GuideData.Show next = i >= 0 && i + 1 < ch.shows.size() ? ch.shows.get(i + 1) : null;
-            upNext.setText(next == null ? "" : upNextText(next));
-        } else if (s.start > now && s.start - now < 12 * GuideData.HOUR) {
-            long in = (s.start - now + 59_999) / 60_000;
-            upNext.setText("Starts in " + minutes(in));
-        } else {
-            upNext.setText("");
         }
         showChips(s);
         showAbout(s, false);
@@ -454,16 +435,6 @@ public class GuideActivity extends Activity {
         else if (s.end > now) setAction(my5 ? "Open My5" : "Watch Live");
         else setAction(s.watchable(now) && !my5 ? "Play" : "Find in " + ch.app);
         showArt(s.image);
-    }
-
-    /** "Up Next  Omnibus  23:50": the label quieter than the programme. */
-    CharSequence upNextText(GuideData.Show next) {
-        SpannableStringBuilder b = new SpannableStringBuilder("Up Next   ");
-        int at = b.length();
-        b.append(next.title);
-        b.setSpan(new ForegroundColorSpan(0xCCFFFFFF), at, b.length(), 0);
-        b.append("  ").append(next.startText);
-        return b;
     }
 
     /** Freeview's subject, as a word worth a badge (not plain "entertainment"). */
@@ -621,9 +592,18 @@ public class GuideActivity extends Activity {
                 .setInterpolator(down ? MainActivity.EASE_OUT_QUAD : MainActivity.EASE_IN_QUAD).start();
     }
 
+    ImageView actionIcon;
+    String actionGlyph = "play";
+
     void setAction(String text) {
         actionPill.setVisibility(text == null ? View.INVISIBLE : View.VISIBLE);
         if (text != null) action.setText(text);
+        // A play mark for what plays; a magnifier for a search in the app.
+        String glyph = text != null && text.startsWith("Find") ? "magnifier" : "play";
+        if (!glyph.equals(actionGlyph)) {
+            actionGlyph = glyph;
+            actionIcon.setImageBitmap(Glyphs.get(glyph, u(10.5f), Color.WHITE));
+        }
     }
 
     static String minutes(long min) {
@@ -926,8 +906,8 @@ public class GuideActivity extends Activity {
      */
     final class Grid extends View {
         // Layout, in design units (960 x 540).
-        final float rulerY = 187, rowsY = 207, rowH = 38, pitch = 43, chanX = 40, chanW = 100, gridX = 148, right = 920;
-        final int visibleRows = 7;
+        final float rulerY = 197, rowsY = 217, rowH = 40, pitch = 47, chanX = 40, chanW = 100, gridX = 148, right = 920;
+        final int visibleRows = 6;
 
         /** The window: its first moment (left edge) and first row, where they're heading, and now. */
         long start, startTarget;
@@ -1347,21 +1327,24 @@ public class GuideActivity extends Activity {
             c.save();
             c.clipRect(0, px(rowsY) - px(4), getWidth(), getHeight());
             int first = Math.max(0, (int) Math.floor(top)), last = Math.min(channels.size() - 1, (int) Math.ceil(top) + visibleRows + 1);
-            for (int i = first; i <= last; i++) {
-                GuideData.Channel ch = channels.get(i);
-                float y = px(rowsY) + (i - top) * px(pitch);
-                channelCard(c, ch, y, i == row);
-                c.save();
-                // Room for the programme focus just left, still lifted and shadowed as it settles
-                // (3 px wider, 2 taller and its shadow 4 lower): the focused one's own clip.
-                c.clipRect(gx - px(2), y - px(4), gr + px(8), y + px(rowH) + px(8));
-                for (GuideData.Show s : ch.shows) {
-                    if (s.end <= startF || s.start >= end) continue;
-                    if (s == focus) continue;  // drawn last, over its neighbours
-                    float f = s == lastFocus ? focusOut : 0f;
-                    cell(c, s, y, f, now, gx);
+            // The programmes' glass first, then their words over every row's glass.
+            for (int pass = BODY; pass <= WORDS; pass++) {
+                for (int i = first; i <= last; i++) {
+                    GuideData.Channel ch = channels.get(i);
+                    float y = px(rowsY) + (i - top) * px(pitch);
+                    if (pass == BODY) channelCard(c, ch, y, i == row);
+                    c.save();
+                    // Room for the programme focus just left, still lifted and shadowed as it settles
+                    // (3 px wider, 2 taller and its shadow 4 lower): the focused one's own clip.
+                    c.clipRect(gx - px(2), y - px(4), gr + px(8), y + px(rowH) + px(8));
+                    for (GuideData.Show s : ch.shows) {
+                        if (s.end <= startF || s.start >= end) continue;
+                        if (s == focus) continue;  // drawn last, over its neighbours
+                        float f = s == lastFocus ? focusOut : 0f;
+                        cell(c, s, y, f, now, gx, pass);
+                    }
+                    c.restore();
                 }
-                c.restore();
             }
             if (focus != null && focus.channel != null) {
                 int fi = channels.indexOf(focus.channel);
@@ -1385,8 +1368,8 @@ public class GuideActivity extends Activity {
             shade.setShader(bottomFade);
             c.drawRect(0, fadeH - px(46), getWidth(), fadeH, shade);
             // Now, on the time row: the time in a red capsule, as the Apple TV app marks live, with a
-            // short stem down to the rows. No line through them: it struck through every title it met;
-            // what's on now shows how far through it is instead (cell).
+            // short stem down to the rows. Below, what's on now is lit up to now (cell): Fraser
+            // preferred that to a red line down the guide (2026-12-16).
             if (nowShown) {
                 line.setColor(0xFFFF453A);
                 line.setStrokeWidth(Math.max(2f, px(1f)));
@@ -1431,12 +1414,20 @@ public class GuideActivity extends Activity {
         }
 
         /** One programme: glass, its title and times; f (0..1) is focus, a white plate and a lift. */
+        static final int BODY = 1, WORDS = 2, BOTH = 3;
+
         void cell(Canvas c, GuideData.Show s, float y, float f, long now, float gx) {
-            float x0 = x(s.start) + px(2), x1 = x(s.end) - px(2);
+            cell(c, s, y, f, now, gx, BOTH);
+        }
+
+        /** pass: BODY (glass, plate, progress), WORDS (title, times), or BOTH. */
+        void cell(Canvas c, GuideData.Show s, float y, float f, long now, float gx, int pass) {
+            float x0 = x(s.start) + px(3), x1 = x(s.end) - px(3);
             if (x1 - x0 < px(2)) return;
             boolean past = s.end <= now, live = s.onNow(now);
             c.save();
             r.set(x0, y, x1, y + px(rowH));
+            if ((pass & BODY) != 0) {
             // Lifted: the plate grows by a few pixels all round, as the Glass pills do. Scaled
             // instead, a film's ends grew past the grid's edge and were cut flat there.
             if (f > 0f) r.inset(-px(3) * f, -px(2) * f);
@@ -1444,15 +1435,23 @@ public class GuideActivity extends Activity {
                 fill.setColor(Color.argb(Math.round(70 * f), 0, 0, 0));
                 spare.set(r);
                 spare.offset(0, px(4) * f);
-                c.drawRoundRect(spare, px(8), px(8), fill);
+                c.drawRoundRect(spare, px(10), px(10), fill);
             }
-            float rad = px(8);
+            float rad = px(10);
             fill.setColor(past ? 0x0DFFFFFF : live ? 0x26FFFFFF : 0x17FFFFFF);
             c.drawRoundRect(r, rad, rad, fill);
             // A hairline edge, lighter on what's on now: glass, not grey blocks.
             float hw = rim.getStrokeWidth() / 2f;
             rim.setColor(past ? 0x0FFFFFFF : live ? 0x2EFFFFFF : 0x1AFFFFFF);
             c.drawRoundRect(r.left + hw, r.top + hw, r.right - hw, r.bottom - hw, rad - hw, rad - hw, rim);
+            if (live) {
+                // What has played of it: a lighter tint up to now, which lines up down the guide.
+                c.save();
+                c.clipRect(r.left, r.top, Math.min(r.right, x(now)), r.bottom);
+                fill.setColor(0x1AFFFFFF);
+                c.drawRoundRect(r, rad, rad, fill);
+                c.restore();
+            }
             if (f > 0f) {
                 fill.setColor(Color.argb(Math.round(255 * f), 255, 255, 255));
                 c.drawRoundRect(r, rad, rad, fill);
@@ -1466,22 +1465,27 @@ public class GuideActivity extends Activity {
                 fill.setColor(blend(0xCCFFFFFF, 0xB3000000, f));
                 c.drawRoundRect(bx0, r.bottom - px(5), bx0 + (bx1 - bx0) * p, r.bottom - px(3), px(1), px(1), fill);
             }
+            }  // body
+            if ((pass & WORDS) == 0) {
+                c.restore();
+                return;
+            }
             // The words start just inside the grid's edge when the programme began before it, and
             // end inside its right edge when it runs on past (cut there, a letter was sliced). A
             // slot too narrow for a word shows none, rather than a letter and dots.
-            float tx = Math.max(x0, gx) + px(9), room = Math.min(x1, px(right)) - px(9) - tx;
+            float tx = Math.max(x0, gx) + px(10), room = Math.min(x1, px(right)) - px(10) - tx;
             if (room > px(26)) {
                 text.setTypeface(medium);
                 text.setTextSize(11.5f * unit);  // Glassfin's Caption2 (23 px)
                 text.setColor(blend(past ? 0x99FFFFFF : 0xFFFFFFFF, 0xFF111114, f));
-                c.drawText(fit(s.title, text, room), tx, y + px(16), text);
+                c.drawText(fit(s.title, text, room), tx, y + px(17), text);
                 small.setTypeface(medium);
                 small.setTextSize(9.5f * unit);  // Glassfin's Caption3 (21 px) at its secondary 50 %
                 small.setColor(blend(0x80FFFFFF, 0xA6111114, f));
                 float sx = tx;
                 if (past && s.watchable(now)) {
                     // Catch-up: a small play mark, as Freely's.
-                    float h = px(6.5f), by = y + px(29.5f) - h * 0.9f;
+                    float h = px(6.5f), by = y + px(31.5f) - h * 0.9f;
                     tri.reset();
                     tri.moveTo(sx, by);
                     tri.lineTo(sx + h * 0.87f, by + h / 2f);
@@ -1495,7 +1499,7 @@ public class GuideActivity extends Activity {
                 String when = s.times;
                 float left = room - (sx - tx);
                 if (small.measureText(when) > left) when = s.startText;
-                if (small.measureText(when) <= left) c.drawText(when, sx, y + px(29.5f), small);
+                if (small.measureText(when) <= left) c.drawText(when, sx, y + px(31.5f), small);
             }
             c.restore();
         }
