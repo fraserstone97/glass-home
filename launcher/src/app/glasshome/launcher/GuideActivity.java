@@ -312,14 +312,14 @@ public class GuideActivity extends Activity {
         LinearLayout pill = new LinearLayout(this);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
-        pill.setPadding(u(15), 0, u(17), 0);
-        pill.setBackground(new Glass(u(16.5f), Math.max(1f, unit * 0.6f), Glass.REGULAR));
+        pill.setPadding(u(11), 0, u(13), 0);
+        pill.setBackground(new Glass(u(13), Math.max(1f, unit * 0.6f), Glass.REGULAR));
         ImageView play = new ImageView(this);
-        play.setImageBitmap(Glyphs.get("play", u(14), Color.WHITE));
-        pill.addView(play, new LinearLayout.LayoutParams(u(14), u(14)));
-        action = label(14.5f, "semibold", Color.WHITE, 1);
+        play.setImageBitmap(Glyphs.get("play", u(10.5f), Color.WHITE));
+        pill.addView(play, new LinearLayout.LayoutParams(u(10.5f), u(10.5f)));
+        action = label(11.5f, "semibold", Color.WHITE, 1);
         LinearLayout.LayoutParams al = new LinearLayout.LayoutParams(-2, -2);
-        al.leftMargin = u(6);
+        al.leftMargin = u(5);
         pill.addView(action, al);
         actionPill = pill;
         // Beside it: what's on next, or how long until it starts.
@@ -327,14 +327,14 @@ public class GuideActivity extends Activity {
         actionRow.setOrientation(LinearLayout.HORIZONTAL);
         actionRow.setGravity(Gravity.CENTER_VERTICAL);
         actionRow.setClipChildren(false);
-        actionRow.addView(pill, new LinearLayout.LayoutParams(-2, u(33)));
-        upNext = label(12, "medium", 0x80FFFFFF, 1);
+        actionRow.addView(pill, new LinearLayout.LayoutParams(-2, u(26)));
+        upNext = label(11, "medium", 0x80FFFFFF, 1);
         LinearLayout.LayoutParams ul = new LinearLayout.LayoutParams(-2, -2);
-        ul.leftMargin = u(14);
+        ul.leftMargin = u(12);
         actionRow.addView(upNext, ul);
-        FrameLayout.LayoutParams pl = new FrameLayout.LayoutParams(u(640), u(35), Gravity.TOP | Gravity.START);
+        FrameLayout.LayoutParams pl = new FrameLayout.LayoutParams(u(640), u(28), Gravity.TOP | Gravity.START);
         pl.leftMargin = u(40);
-        pl.topMargin = u(138);
+        pl.topMargin = u(142);
         root.addView(actionRow, pl);
 
         TextClock clock = new TextClock(this);
