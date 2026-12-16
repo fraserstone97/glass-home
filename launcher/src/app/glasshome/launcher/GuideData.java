@@ -61,6 +61,8 @@ final class GuideData {
 
     static final class Show {
         String title, subtitle, image, catchUp;
+        /** Freeview's subject: 1 film, 2 news and factual, 3 entertainment, 4 sport, 5 children's, 7 lifestyle, 8 drama (0 unknown). */
+        int genre;
         /** Freely's id for it, for what it's about (about()). */
         String programId;
         long start, end;
@@ -122,6 +124,12 @@ final class GuideData {
             if (!"tv".equals(s.optString("origination_type"))) continue;
             String[] app = app(s.optString("owner"));
             if (app == null) continue;
+            JSONObject web0 = s.optJSONObject("streams") == null ? null : s.optJSONObject("streams").optJSONObject("web");
+            // Only channels their app can open on that channel: Freely gives those a live link. The
+            // others (+1s, the apps' own streaming-only channels) only opened the app's home.
+            if (web0 == null || !web0.optBoolean("live") || web0.optString("url", "").isEmpty()) continue;
+            // Regional BBC One and Two (750 up) are London's own live stream again.
+            if (s.optInt("logical_channel_number") >= 700) continue;
             Channel ch = new Channel();
             ch.id = s.optString("service_id");
             ch.name = s.optString("title");
@@ -135,6 +143,11 @@ final class GuideData {
             out.add(ch);
         }
         Collections.sort(out, (x, y) -> Integer.compare(x.number, y.number));
+        // One row per live stream: the lowest number keeps it.
+        Set<String> seen = new HashSet<>();
+        for (java.util.Iterator<Channel> it = out.iterator(); it.hasNext(); ) {
+            if (!seen.add(it.next().live)) it.remove();
+        }
         return out;
     }
 
@@ -241,10 +254,18 @@ final class GuideData {
                 s.startText = clock(s.start, hm, clock);
                 s.times = s.startText + " \u2013 " + clock(s.end, hm, clock);
                 s.title = e.optString("main_title");
+                String g = e.optString("genre", "");
+                int colon = g.lastIndexOf(':');
+                try {
+                    s.genre = colon < 0 ? 0 : (int) Double.parseDouble(g.substring(colon + 1));
+                } catch (NumberFormatException bad) {
+                    s.genre = 0;
+                }
                 String pid = e.optString("program_id", "");
                 s.programId = pid.isEmpty() ? null : pid;
                 String sub = e.optString("secondary_title", "");
-                s.subtitle = BBC_DATE.matcher(sub).matches() ? "" : sub;
+                // Not the date (BBC), and not the title again (films repeat it there).
+                s.subtitle = BBC_DATE.matcher(sub).matches() || sub.equalsIgnoreCase(s.title) ? "" : sub;
                 String img = e.optString("image_url", "");
                 if (img.isEmpty()) img = e.optString("fallback_image_url", "");
                 s.image = img.isEmpty() ? null : img.replace("http://", "https://");
@@ -289,14 +310,30 @@ final class GuideData {
 
     /**
      * What a programme is about: Freely's short and medium descriptions ("" where it has none), from
-     * the programme request its own guide makes as a programme is opened (0.1 to 0.4 s).
+     * the programme request its own guide makes as a programme is opened (0.1 to 0.4 s); third, the
+     * access marks the broadcaster ends them with (S, AD, SL, HD), comma-separated.
      */
     static String[] about(Show s) throws Exception {
         JSONArray found = new JSONObject(get(API + "program?pid=" + java.net.URLEncoder.encode(s.programId, "UTF-8")
                 + "&sid=" + s.channel.id)).getJSONObject("data").optJSONArray("programs");
         JSONObject words = found == null || found.length() == 0 ? null : found.getJSONObject(0).optJSONObject("synopsis");
-        if (words == null) return new String[]{"", ""};
-        return new String[]{plain(words.optString("short", "")), plain(words.optString("medium", ""))};
+        if (words == null) return new String[]{"", "", ""};
+        String sh = words.optString("short", ""), md = words.optString("medium", "");
+        return new String[]{plain(sh), plain(md), marks(md.isEmpty() ? sh : md)};
+    }
+
+    static final Pattern MARKS = Pattern.compile("\\[([A-Z0-9, /]{1,12})\\]");
+
+    /** The access marks at the end of a description ([S,HD] [AD]): "S,HD,AD". */
+    static String marks(String words) {
+        Matcher m = MARKS.matcher(words);
+        List<String> found = new ArrayList<>();
+        while (m.find()) {
+            for (String part : m.group(1).split("[,/ ]+")) {
+                if (!part.isEmpty() && !found.contains(part)) found.add(part);
+            }
+        }
+        return android.text.TextUtils.join(",", found);
     }
 
     /** A description without the access marks broadcasters end it with ([S,HD], [AD], [SL]). */
