@@ -322,10 +322,18 @@ public class GuideActivity extends Activity {
         al.leftMargin = u(5);
         pill.addView(action, al);
         actionPill = pill;
-        FrameLayout.LayoutParams pl = new FrameLayout.LayoutParams(-2, u(26), Gravity.TOP | Gravity.START);
-        pl.leftMargin = u(40);
-        pl.topMargin = u(153);
-        root.addView(pill, pl);
+        // Straight under the words, wherever they end (one line of description, two, or none), as
+        // Glassfin's buttons follow the text above them. When the words change length it glides
+        // to its new place rather than jumping.
+        LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(-2, u(26));
+        pl.topMargin = u(16);
+        text.addView(pill, pl);
+        pill.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (ot == 0 || ot == t || ob == ot) return;  // first layout, or no move
+            v.animate().cancel();
+            v.setTranslationY(v.getTranslationY() + ot - t);
+            v.animate().translationY(0).setDuration(220).setInterpolator(MainActivity.EASE).start();
+        });
 
         TextClock clock = new TextClock(this);
         clock.setFormat12Hour("HH:mm");
@@ -380,6 +388,7 @@ public class GuideActivity extends Activity {
         liveBadge.setVisibility(View.GONE);
         progress.setVisibility(View.GONE);
         subtitle.setText("");
+        subtitle.setVisibility(View.GONE);
         actionPill.setVisibility(View.INVISIBLE);
     }
 
@@ -395,6 +404,8 @@ public class GuideActivity extends Activity {
             progress.setVisibility(View.GONE);
             chips.removeAllViews();
             subtitle.setText("");
+            subtitle.setMinLines(0);
+            subtitle.setVisibility(View.GONE);
             setAction(!installed(ch) ? "Get " + ch.app : "com.channel5.my5".equals(ch.pkg) ? "Open My5" : "Watch Live");
             showArt(null);
             return;
@@ -490,6 +501,11 @@ public class GuideActivity extends Activity {
         String ep = s.subtitle == null ? "" : s.subtitle;
         String[] a = s.programId == null || s.channel == null ? null : ABOUT.get(aboutKey(s));
         CharSequence text = a == null ? ep : aboutText(ep, a[0], a[1]);
+        // Until its words are here, room for two lines is kept, so the button doesn't drop as they
+        // arrive; once they're known, the box is as tall as they are (none: gone).
+        boolean known = a != null || s.programId == null || s.channel == null;
+        subtitle.setMinLines(known ? 0 : 2);
+        subtitle.setVisibility(known && text.length() == 0 ? View.GONE : View.VISIBLE);
         subtitle.animate().cancel();
         subtitle.setText(text);
         subtitle.setAlpha(arrived ? 0f : 1f);
@@ -1026,8 +1042,18 @@ public class GuideActivity extends Activity {
             if (focus == null) {
                 GuideData.Show at = showAt(row, anchor);
                 if (at != null) setFocus(at);
+            } else if (atNow) {
+                // Left at now: just after midnight, what's on now (begun yesterday) can arrive
+                // after the day that has focus on what's next; focus goes back to what's on.
+                long t = System.currentTimeMillis();
+                GuideData.Show on = showAt(row, t);
+                if (on != null && on != focus && on.onNow(t)) {
+                    home(false);
+                } else {
+                    describe(focus, focusChannel());
+                }
             } else {
-                describe(focus, focusChannel());  // what's on next may be in the day just come
+                describe(focus, focusChannel());
             }
             invalidate();
         }
@@ -1424,6 +1450,10 @@ public class GuideActivity extends Activity {
         void cell(Canvas c, GuideData.Show s, float y, float f, long now, float gx, int pass) {
             float x0 = x(s.start) + px(3), x1 = x(s.end) - px(3);
             if (x1 - x0 < px(2)) return;
+            // Too short for its name (a five-minute slot): left as a gap in the row, not an empty
+            // pill, unless focus is on it. Measured on its whole length, so a long programme cut
+            // at the window's edge still shows its end.
+            if (f <= 0f && x1 - x0 < px(46)) return;
             boolean past = s.end <= now, live = s.onNow(now);
             c.save();
             r.set(x0, y, x1, y + px(rowH));
