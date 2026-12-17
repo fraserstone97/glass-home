@@ -14,7 +14,7 @@ saver. Plus the scripts to strip the ads and tracking out of your TV, the way it
 | ![Settings](docs/screenshots/settings.jpg) | ![Screen saver](docs/screenshots/screen-saver.jpg) |
 
 Built for a TCL C6K Google TV in the UK, and it works on any Android TV or Google TV running
-Android 7 or newer.
+Android 8 or newer.
 
 ## What you get
 

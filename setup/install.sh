@@ -32,7 +32,7 @@ adb -s "$TV" get-state >/dev/null 2>&1 || {
 }
 tv() { adb -s "$TV" shell "$@"; }
 SDK=$(tv getprop ro.build.version.sdk | tr -d '\r')
-[ "$SDK" -ge 24 ] || { echo "This TV runs Android SDK $SDK; Glass Home needs Android 7 (SDK 24) or newer." >&2; exit 1; }
+[ "$SDK" -ge 26 ] || { echo "This TV runs Android SDK $SDK; Glass Home needs Android 8 (SDK 26) or newer." >&2; exit 1; }
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT

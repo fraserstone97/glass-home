@@ -534,7 +534,65 @@ public class SearchActivity extends Activity {
      * underneath as well. (Over another app it stays see-through, so that app isn't stopped.)
      */
     void solid() {
-        if (overHome && android.os.Build.VERSION.SDK_INT >= 30 && !isFinishing() && !closing) setTranslucent(false);
+        if (!overHome || isFinishing() || closing) return;
+        if (android.os.Build.VERSION.SDK_INT >= 30) setTranslucent(false);
+        else madeSolid = OldTranslucency.solid(this);
+    }
+
+    /** solid() went through OldTranslucency, so the close turns the page see-through again the same way. */
+    boolean madeSolid;
+
+    /**
+     * setTranslucent before Android 11, where it's the hidden convertFromTranslucent and
+     * convertToTranslucent (no restriction on Android 8; allowed with a log line on 9 and 10).
+     * Slower TVs gain most from the page being solid: Home isn't drawn underneath as well. Used
+     * only when both halves are there, so a page made solid can always become see-through again
+     * for its close; anything unexpected leaves the page see-through, as it was.
+     */
+    static final class OldTranslucency {
+        static java.lang.reflect.Method from, to;
+        static boolean looked;
+
+        static synchronized boolean find() {
+            if (!looked) {
+                looked = true;
+                try {
+                    java.lang.reflect.Method f = Activity.class.getDeclaredMethod("convertFromTranslucent");
+                    java.lang.reflect.Method t = null;
+                    for (java.lang.reflect.Method m : Activity.class.getDeclaredMethods()) {
+                        if (m.getName().equals("convertToTranslucent") && m.getParameterTypes().length == 2) t = m;
+                    }
+                    if (t != null) {
+                        f.setAccessible(true);
+                        t.setAccessible(true);
+                        from = f;
+                        to = t;
+                    }
+                } catch (Throwable e) {
+                    from = to = null;
+                }
+            }
+            return from != null && to != null;
+        }
+
+        static boolean solid(Activity a) {
+            if (!find()) return false;
+            try {
+                from.invoke(a);
+                return true;
+            } catch (Throwable e) {
+                return false;
+            }
+        }
+
+        static void seeThrough(Activity a) {
+            if (!find()) return;
+            try {
+                to.invoke(a, null, null);
+            } catch (Throwable e) {
+                // Nothing more to try: the close still runs, over black instead of Home
+            }
+        }
     }
 
     @Override
@@ -578,8 +636,10 @@ public class SearchActivity extends Activity {
         keys.setTranslationX(slid ? -KEYS_W : 0);
         results.setTranslationX(slid ? 0 : KEYS_W);
         if (barAnim != null && barAnim.isRunning()) barAnim.end();  // the waveform, fading as listening stops
-        if (android.os.Build.VERSION.SDK_INT >= 30) {
-            setTranslucent(true);
+        if (android.os.Build.VERSION.SDK_INT >= 30 || madeSolid) {
+            if (android.os.Build.VERSION.SDK_INT >= 30) setTranslucent(true);
+            else OldTranslucency.seeThrough(this);
+            madeSolid = false;
             // Home comes back to the front under it: there already, not faded up by the system
             // (its default for that, about 0.4 s, showed Home dark around the shrinking page).
             overridePendingTransition(0, 0);

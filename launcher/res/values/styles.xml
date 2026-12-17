@@ -5,6 +5,9 @@
         <item name="android:windowShowWallpaper">false</item>
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowFullscreen">true</item>
+        <!-- Every control draws its own focus. Android 8 otherwise adds a grey box behind each
+             focused view, which showed as square corners round the capsules. -->
+        <item name="android:defaultFocusHighlightEnabled">false</item>
     </style>
     <!-- Settings, Setup and title pages: they open and close over Home with the Apple TV app's
          300 ms crossfade, Home held still beneath (the TV's own transition left a blank half
@@ -34,5 +37,6 @@
         <item name="android:windowFullscreen">true</item>
         <item name="android:windowAnimationStyle">@null</item>
         <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:defaultFocusHighlightEnabled">false</item>
     </style>
 </resources>
