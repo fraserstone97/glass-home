@@ -3581,13 +3581,51 @@ public class MainActivity extends Activity {
         // The service's own app icon as its badge.
         String badge = badgeFor(it);
         Drawable appIcon = badge != null && installed(badge) ? badgeIcon(badge) : null;
-        heroProvider.setImageDrawable(appIcon);
+        heroProvider.setImageDrawable(smoothBadge(badge, appIcon));
         heroProvider.setVisibility(appIcon == null ? View.GONE : View.VISIBLE);
         if (logo != null) {
             heroLogo.setImageBitmap(logo);
             heroLogo.setVisibility(View.VISIBLE);
             heroTitle.setVisibility(View.GONE);
         }
+    }
+
+    /**
+     * The banner's app badge, drawn once at the size it shows (30 units), shrunk from four times that
+     * in halves so its edges stay smooth. Drawn straight from a 432 px icon down to 60 px, Glassfin's
+     * mark came out with jagged steps on its diagonals (Fraser, 21 December 2026). Kept per app and
+     * redrawn only when the app's icon changes.
+     */
+    final Map<String, Object[]> smoothBadges = new java.util.HashMap<>();
+
+    Drawable smoothBadge(String pkg, Drawable d) {
+        if (d == null || pkg == null) return d;
+        Object[] kept = smoothBadges.get(pkg);
+        if (kept != null && kept[0] == d.getConstantState()) return (Drawable) kept[1];
+        int px = dp(30), big = px * 4;
+        Drawable src = d.getConstantState() != null ? d.getConstantState().newDrawable(getResources()).mutate() : d;
+        int w = src.getIntrinsicWidth() > 0 ? src.getIntrinsicWidth() : big;
+        int h = src.getIntrinsicHeight() > 0 ? src.getIntrinsicHeight() : big;
+        float scale = Math.max(big / (float) w, big / (float) h);    // fills the square, as CENTER_CROP does
+        int sw = Math.round(w * scale), sh = Math.round(h * scale);
+        Bitmap b = Bitmap.createBitmap(big, big, Bitmap.Config.ARGB_8888);
+        Rect old = src.copyBounds();
+        src.setBounds((big - sw) / 2, (big - sh) / 2, (big - sw) / 2 + sw, (big - sh) / 2 + sh);
+        src.draw(new Canvas(b));
+        src.setBounds(old);
+        while (b.getWidth() / 2 >= px) {
+            Bitmap half = Bitmap.createScaledBitmap(b, b.getWidth() / 2, b.getHeight() / 2, true);
+            b.recycle();
+            b = half;
+        }
+        if (b.getWidth() != px) {
+            Bitmap fit = Bitmap.createScaledBitmap(b, px, px, true);
+            b.recycle();
+            b = fit;
+        }
+        Drawable out = new BitmapDrawable(getResources(), b);
+        smoothBadges.put(pkg, new Object[] {d.getConstantState(), out});
+        return out;
     }
 
     /** Apps' icons and whether they're installed, asked on every slide: kept until an app changes. */
