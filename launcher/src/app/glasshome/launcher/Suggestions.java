@@ -47,10 +47,12 @@ final class Suggestions {
     static final String SRC_JUSTWATCH = "justwatch", SRC_TMDB = "tmdb";
     static final long MAX_AGE_MS = 2L * 60 * 60 * 1000;  // recommendations rotate every 2 hours
     /**
-     * POOL titles are fetched per service; PER_SOURCE of them are picked at random each refresh.
+     * POOL titles are fetched per service, wide enough that a small service has more than the same
+     * dozen to offer; up to PER_SOURCE of them are picked each refresh, from the STRETCH trending
+     * most that haven't been shown lately (Seen).
      * The mix holds at most MAX_ITEMS: the Apple TV app's carousel never shows more than 8 dots.
      */
-    static final int PER_SOURCE = 3, POOL = 20, MAX_ITEMS = 8;
+    static final int PER_SOURCE = 3, POOL = 60, STRETCH = 20, MAX_ITEMS = 8, YEARS = 5;
     /** Recommendations must be rated at least this on IMDb, by at least this many people. */
     static final double MIN_SCORE = 6.8;
     static final int MIN_VOTES = 1500, MIN_VOTES_FILM = 10000;
@@ -203,7 +205,7 @@ final class Suggestions {
 
     /** One cache per top-shelf choice (recommendations, or nothing). */
     static File cacheFile(Context c) {
-        return new File(c.getFilesDir(), "suggestions_" + shelf(c) + "_uk13.json");  // bump when the service list or the picking changes (11-13: logos without channel taglines)
+        return new File(c.getFilesDir(), "suggestions_" + shelf(c) + "_uk14.json");  // bump when the service list or the picking changes (14: titles rest once shown; 11-13: logos without channel taglines)
     }
 
     /** Cached list, or null when missing/stale. */
@@ -256,22 +258,39 @@ final class Suggestions {
     /** Recommendations from the chosen source, interleaved across services. */
     static List<Item> fetchRecs(Context c) throws Exception {
         List<List<Item>> sources = source(c).equals(SRC_TMDB) ? fetchTmdb(c) : fetchJustWatch(c);
-        // Rotate: a random pick from each service's popular pool, so the carousel changes through the day.
+        // Rotate: a random pick from each service's popular pool, so the carousel changes through
+        // the day, with the titles already shown resting (Seen) so it changes through the month too.
         java.util.Random rnd = new java.util.Random();
-        for (List<Item> src : sources) java.util.Collections.shuffle(src, rnd);
         java.util.Collections.shuffle(sources, rnd);
+        Map<String, Seen.Entry> seen;
+        synchronized (Seen.class) {
+            seen = new java.util.HashMap<>(Seen.all(c));
+        }
+        long now = System.currentTimeMillis();
+        List<List<String>> titles = new ArrayList<>();
+        for (List<Item> src : sources) {
+            shuffleTrendingFirst(src, rnd);
+            List<String> names = new ArrayList<>();
+            Map<String, Item> byName = new java.util.HashMap<>();
+            for (Item it : src) if (byName.put(it.title, it) == null) names.add(it.title);
+            names = Seen.order(names, seen, now);
+            src.clear();
+            for (String n : names) src.add(byName.get(n));
+            titles.add(names);
+        }
         List<Item> out = new ArrayList<>();
-        Set<String> seen = new HashSet<>();
-        for (int round = 0; round < PER_SOURCE && out.size() < MAX_ITEMS; round++) {
-            for (List<Item> src : sources) {
-                if (round < src.size() && out.size() < MAX_ITEMS) {
-                    Item it = src.get(round);
-                    if (seen.add(it.title.toLowerCase()) && sharp(c, it)) out.add(it);
-                }
-            }
+        for (int[] p : Seen.mix(titles, seen, now, PER_SOURCE, MAX_ITEMS, (s, i) -> sharp(c, sources.get(s).get(i)))) {
+            out.add(sources.get(p[0]).get(p[1]));
         }
         saveByService(c, sources);
         return out;
+    }
+
+    /** Shuffled a stretch at a time: what's trending most still tends to come before the rest. */
+    static <T> void shuffleTrendingFirst(List<T> l, java.util.Random rnd) {
+        for (int i = 0; i < l.size(); i += STRETCH) {
+            java.util.Collections.shuffle(l.subList(i, Math.min(i + STRETCH, l.size())), rnd);
+        }
     }
 
     /**
@@ -327,7 +346,7 @@ final class Suggestions {
     }
 
     static File serviceFile(Context c) {
-        return new File(c.getFilesDir(), "suggestions_by_service_5.json");
+        return new File(c.getFilesDir(), "suggestions_by_service_6.json");
     }
 
     /** The titles for the app with this package (its own top shelf, from today's lead), or an empty list. */
@@ -402,8 +421,8 @@ final class Suggestions {
             ART.clear();
             artAsked = System.currentTimeMillis();
         }
-        for (String old : new String[]{"suggestions_" + SHELF_RECS + "_uk9.json", "suggestions_" + SHELF_NONE + "_uk9.json",
-                "suggestions_by_service_4.json"}) {
+        for (String old : new String[]{"suggestions_" + SHELF_RECS + "_uk13.json", "suggestions_" + SHELF_NONE + "_uk13.json",
+                "suggestions_by_service_5.json"}) {
             new File(c.getFilesDir(), old).delete();
         }
     }
@@ -440,7 +459,7 @@ final class Suggestions {
 
     /** One service's popular series or films. */
     static List<Item> fetchJustWatch(Provider p, String kind, boolean free) throws Exception {
-        // What's worth watching now: trending this week, from the last two years, rated
+        // What's worth watching now: trending this week, from the last few years, rated
         // 6.8+ on IMDb by enough people to mean it, and nothing made for children.
         int thisYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR);
         JSONArray money = new JSONArray().put("FLATRATE");
@@ -449,7 +468,7 @@ final class Suggestions {
                 .put("packages", new JSONArray().put(p.jwShort))
                 .put("objectTypes", new JSONArray().put(kind.equals("tv") ? "SHOW" : "MOVIE"))
                 .put("monetizationTypes", money)
-                .put("releaseYear", new JSONObject().put("min", thisYear - 2))
+                .put("releaseYear", new JSONObject().put("min", thisYear - YEARS))
                 .put("imdbScore", new JSONObject().put("min", MIN_SCORE))
                 .put("excludeGenres", new JSONArray().put("fml").put("ani"))
                 // Popular with UK audiences overall, not with one community: South Asian

@@ -3498,6 +3498,8 @@ public class MainActivity extends Activity {
                     return;
                 }
                 heroOnScreen = it.title;
+                // Remembered, so it rests before it's suggested again (not your own library's).
+                if (!Jellyfin.isLibraryLink(it.link)) io.execute(() -> Seen.shown(this, it.title));
                 applyHeroInfo(it, logo, dir);
                 if (shown != null) {
                     crossfadeHero(shown, dir);
