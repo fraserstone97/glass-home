@@ -512,6 +512,7 @@ final class SpeakerMute {
     static void detach() {
         main.removeCallbacks(pillLater);
         if (pill != null && host != null) {
+            CornerProvider.count(host, -1);
             try {
                 host.getSystemService(WindowManager.class).removeViewImmediate(pill);
             } catch (RuntimeException ignored) {
@@ -578,6 +579,7 @@ final class SpeakerMute {
         } catch (RuntimeException e) {
             return null;  // the service is going: nowhere to show it
         }
+        CornerProvider.count(s, 1);
         v.setAlpha(0f);
         v.animate().alpha(1f).setDuration(200).setInterpolator(MainActivity.EASE).start();
         return v;
@@ -586,6 +588,7 @@ final class SpeakerMute {
     /** Takes a corner() window away: fading out, or at once (`now`). */
     static void uncorner(AccessibilityService s, ImageView v, boolean now) {
         if (s == null || v == null) return;
+        CornerProvider.count(s, -1);
         if (now) {
             v.animate().cancel();
             try {

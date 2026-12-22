@@ -115,6 +115,12 @@
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/keys_service" />
         </service>
 
+        <!-- Whether the top-right corner is taken, for apps with a clock there. Read-only. -->
+        <provider
+            android:name=".CornerProvider"
+            android:authorities="app.glasshome.launcher.corner"
+            android:exported="true" />
+
         <!-- TrailerWatch: media sessions are only shared with a notification listener. -->
         <service
             android:name=".MediaListener"
