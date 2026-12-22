@@ -3597,7 +3597,7 @@ public class MainActivity extends Activity {
     /**
      * The banner's app badge, drawn once at the size it shows (30 units), shrunk from four times that
      * in halves so its edges stay smooth. Drawn straight from a 432 px icon down to 60 px, Glassfin's
-     * mark came out with jagged steps on its diagonals (Fraser, 21 December 2026). Kept per app and
+     * mark came out with jagged steps on its diagonals. Kept per app and
      * redrawn only when the app's icon changes.
      */
     final Map<String, Object[]> smoothBadges = new java.util.HashMap<>();
