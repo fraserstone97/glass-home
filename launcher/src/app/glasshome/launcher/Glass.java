@@ -181,8 +181,8 @@ final class Glass extends Drawable {
         POP = new PathInterpolator(p);
     }
 
-    /** A tile's tilt as it arrives, in degrees: tvOS's, seen from 700 px on a 1080p screen. */
-    static final float LEAN = 5.6f;
+    /** A tile's tilt as it arrives, in degrees: half tvOS's, seen from 700 px on a 1080p screen. */
+    static final float LEAN = 2.8f;
 
     /** The camera distance for LEAN, in View's units (px at the screen's dpi, 72 to its inch). */
     static float leanCamera(View v) {

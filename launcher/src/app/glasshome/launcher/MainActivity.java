@@ -132,6 +132,8 @@ public class MainActivity extends Activity {
      * settled by 300 ms). Going down is slower, so the card you left trails the one you reach.
      */
     static final Spring LIFT = new Spring(0.72f, 10f);
+    /** A tile taking focus: the same rise, easing into place with no overshoot, so its tilt never wobbles. */
+    static final Spring TILE_RISE = new Spring(0.95f, 10f);
 
     static class AppEntry {
         String key, pkg, label;
@@ -1162,11 +1164,11 @@ public class MainActivity extends Activity {
                     light.slide(shine, 0, 0);
                 } else {
                     // Apple TV's jiggle: the card arrives tilted back towards where the remote came
-                    // from, then sways level on the spring as it lifts. None on a quick move, nor
+                    // from, then eases level as it lifts. None on a quick move, nor
                     // for focus no arrow sent (Home, Back).
                     if (byArrow && !fast) {
-                        v.setTranslationX(-Glass.dirX * dp(2));
-                        v.setTranslationY(-Glass.dirY * dp(2));
+                        v.setTranslationX(-Glass.dirX * dp(1));
+                        v.setTranslationY(-Glass.dirY * dp(1));
                         v.setRotationY(-Glass.dirX * Glass.LEAN);
                         v.setRotationX(Glass.dirY * Glass.LEAN);
                     }
@@ -1174,7 +1176,7 @@ public class MainActivity extends Activity {
                     // every frame anyway, at the cost of an extra pass.
                     v.animate().scaleX(FOCUS_SCALE).scaleY(FOCUS_SCALE).translationX(0).translationY(0)
                             .rotationX(0).rotationY(0).setUpdateListener(sway)
-                            .translationZ(dp(18)).setStartDelay(0).setDuration(fast ? 250 : 450).setInterpolator(LIFT).start();
+                            .translationZ(dp(18)).setStartDelay(0).setDuration(fast ? 250 : 450).setInterpolator(TILE_RISE).start();
                     if (label != null) {
                         label.animate().alpha(1f).translationY(tileH * (FOCUS_SCALE - 1f) / 2f).setDuration(fast ? 120 : 240)
                                 .setInterpolator(EASE).start();
@@ -2760,7 +2762,6 @@ public class MainActivity extends Activity {
      */
     void heroChrome(long delay, long ms) {
         boolean full = heroShown && (idle || shelfView.hasFocus());
-        boolean docked = heroShown && !full;
         boolean arrows = full && !idle && heroItems.size() > 1;
         fadeTo(heroDots, full ? 1f : 0f, delay, ms);
         fadeTo(heroMeta, full ? 1f : 0f, delay, ms);
