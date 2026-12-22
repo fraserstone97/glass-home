@@ -2,12 +2,14 @@ package app.glasshome.aerials;
 
 import android.media.MediaDataSource;
 
+import java.io.DataInputStream;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.nio.file.Files;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -75,7 +77,9 @@ final class HttpSource extends MediaDataSource {
     /** Written whole and then renamed, so a half-written file is never taken for an opener. */
     static void write(byte[] b, File f) throws IOException {
         File part = new File(f.getPath() + ".part");
-        Files.write(part.toPath(), b);
+        try (FileOutputStream o = new FileOutputStream(part)) {
+            o.write(b);
+        }
         if (!part.renameTo(f)) throw new IOException("rename " + f);
     }
 
@@ -136,7 +140,10 @@ final class HttpSource extends MediaDataSource {
         chunks.put(index, pool.submit(() -> {
             byte[] b = null;
             try {
-                b = Files.readAllBytes(f.toPath());
+                b = new byte[(int) f.length()];
+                try (DataInputStream in = new DataInputStream(new FileInputStream(f))) {
+                    in.readFully(b);
+                }
             } catch (IOException ignored) {
                 // fetched instead
             }

@@ -120,6 +120,12 @@
             android:name=".CornerProvider"
             android:authorities="app.glasshome.launcher.corner"
             android:exported="true" />
+        <!-- Copies Home's settings to another TV over adb; no app can hold DUMP. -->
+        <provider
+            android:name=".CopyProvider"
+            android:authorities="app.glasshome.launcher.copy"
+            android:permission="android.permission.DUMP"
+            android:exported="true" />
 
         <!-- TrailerWatch: media sessions are only shared with a notification listener. -->
         <service
