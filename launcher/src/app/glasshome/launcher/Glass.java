@@ -181,6 +181,15 @@ final class Glass extends Drawable {
         POP = new PathInterpolator(p);
     }
 
+    /** A tile's tilt as it arrives, in degrees: tvOS's, seen from 700 px on a 1080p screen. */
+    static final float LEAN = 5.6f;
+
+    /** The camera distance for LEAN, in View's units (px at the screen's dpi, 72 to its inch). */
+    static float leanCamera(View v) {
+        android.util.DisplayMetrics m = v.getResources().getDisplayMetrics();
+        return 350f * m.density * m.densityDpi / 72f;
+    }
+
     /** The last direction the remote moved focus: -1/0/+1 across and down (set by navSound). */
     static int dirX, dirY;
 

@@ -3027,8 +3027,8 @@ public class SearchActivity extends Activity {
 
     /**
      * A poster, as the Apple TV app's search shows it: just the art, its corners rounded. Focused,
-     * it lifts by 10% (85 ms in, 230 ms out) with a soft shadow and a glass sheen and rim, and its
-     * title fades in under it. Nothing is laid over the art.
+     * it lifts by 10% (85 ms in, 230 ms out) with a soft shadow and a faint glass sheen and rim. The
+     * poster carries its own title, so none goes under it unless the picture is missing.
      */
     View poster(Sec s, Result r) {
         int w = s.w, h = w * 3 / 2, radius = u(10);
@@ -3041,9 +3041,9 @@ public class SearchActivity extends Activity {
         art.setBackgroundColor(0xFF2A2A30);
         art.setOutlineProvider(round(radius));
         art.setClipToOutline(true);
-        GradientDrawable sheen = new Sheen(new int[]{0x40FFFFFF, 0x0AFFFFFF, 0x00FFFFFF});
+        GradientDrawable sheen = new Sheen(new int[]{0x1AFFFFFF, 0x08FFFFFF, 0x00FFFFFF});
         sheen.setCornerRadius(radius);
-        sheen.setStroke(Math.max(1, u(0.6f)), 0x55FFFFFF);
+        sheen.setStroke(Math.max(1, u(0.6f)), 0x30FFFFFF);
         sheen.setAlpha(0);
         art.setForeground(sheen);
         box.addView(art, new LinearLayout.LayoutParams(w, h));
@@ -3056,16 +3056,19 @@ public class SearchActivity extends Activity {
         LinearLayout.LayoutParams nl = new LinearLayout.LayoutParams(w, -2);
         nl.topMargin = u(13);
         box.addView(name, nl);
-        // Top Results says what each is, under its title; the other shelves give the title alone.
+        // Top Results says what each is, just under its poster; the other shelves need nothing.
         TextView kind = null;
         if (s.top) {
+            if (r.poster != null) name.setVisibility(View.GONE);
             kind = text(caption(r), 10.5f, "regular", 0x99FFFFFF);
             kind.setSingleLine(true);
             kind.setEllipsize(TextUtils.TruncateAt.END);
             kind.setGravity(Gravity.CENTER_HORIZONTAL);
             kind.setPadding(0, 0, 0, u(3));
             kind.setAlpha(0f);
-            box.addView(kind, new LinearLayout.LayoutParams(w, -2));
+            LinearLayout.LayoutParams kl = new LinearLayout.LayoutParams(w, -2);
+            if (r.poster != null) kl.topMargin = u(13);
+            box.addView(kind, kl);
         }
         TextView under = kind;
         Bitmap ready = r.poster == null ? null : POSTERS.get(r.poster);
@@ -3078,7 +3081,10 @@ public class SearchActivity extends Activity {
         art.setOnFocusChangeListener((v, f) -> {
             lift(art, f, 1.1f, u(14));
             sheen(sheen, f);
-            name.animate().alpha(f ? 1f : 0f).translationY(f ? u(4) : 0).setDuration(f ? 85 : 230)
+            // Its name only when there's no picture to carry it.
+            boolean bare = art.getDrawable() == null;
+            if (bare && f && name.getVisibility() != View.VISIBLE) name.setVisibility(View.VISIBLE);
+            name.animate().alpha(f && bare ? 1f : 0f).translationY(f ? u(4) : 0).setDuration(f ? 85 : 230)
                     .setInterpolator(f ? FOCUS_IN : FOCUS_OUT).start();
             if (under != null) under.animate().alpha(f ? 1f : 0f).translationY(f ? u(4) : 0).setDuration(f ? 85 : 230)
                     .setInterpolator(f ? FOCUS_IN : FOCUS_OUT).start();
@@ -3101,9 +3107,9 @@ public class SearchActivity extends Activity {
         art.setImageDrawable(r.appBanner);
         art.setOutlineProvider(round(radius));
         art.setClipToOutline(true);
-        GradientDrawable sheen = new Sheen(new int[]{0x40FFFFFF, 0x0AFFFFFF, 0x00FFFFFF});
+        GradientDrawable sheen = new Sheen(new int[]{0x1AFFFFFF, 0x08FFFFFF, 0x00FFFFFF});
         sheen.setCornerRadius(radius);
-        sheen.setStroke(Math.max(1, u(0.6f)), 0x55FFFFFF);
+        sheen.setStroke(Math.max(1, u(0.6f)), 0x30FFFFFF);
         sheen.setAlpha(0);
         art.setForeground(sheen);
         box.addView(art, new LinearLayout.LayoutParams(w, h));
@@ -3535,9 +3541,9 @@ public class SearchActivity extends Activity {
             box.addView(label, ll);
         }
         box.setContentDescription(r.title);
-        GradientDrawable sheen = new Sheen(new int[]{0x40FFFFFF, 0x0AFFFFFF, 0x00FFFFFF});
+        GradientDrawable sheen = new Sheen(new int[]{0x1AFFFFFF, 0x08FFFFFF, 0x00FFFFFF});
         sheen.setCornerRadius(radius);
-        sheen.setStroke(Math.max(1, u(0.6f)), 0x55FFFFFF);
+        sheen.setStroke(Math.max(1, u(0.6f)), 0x30FFFFFF);
         sheen.setAlpha(0);
         box.setForeground(sheen);
         box.setOutlineProvider(round(radius));

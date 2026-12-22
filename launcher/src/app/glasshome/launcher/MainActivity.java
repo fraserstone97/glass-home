@@ -498,6 +498,8 @@ public class MainActivity extends Activity {
             f.animate().cancel();
             f.setScaleX(FOCUS_SCALE);
             f.setScaleY(FOCUS_SCALE);
+            f.setRotationX(0);
+            f.setRotationY(0);
             f.setTranslationX(0);
             f.setTranslationY(0);
             f.setTranslationZ(dp(18));
@@ -1109,20 +1111,16 @@ public class MainActivity extends Activity {
         }
 
         // tvOS focus has no outline ring: the icon is lit instead (its specular glow and bright
-        // rim, faded in with the lift), plus a one-shot glare sweep. One view over the art, so its
-        // fades need no off-screen pass.
+        // rim, faded in with the lift). One view over the art, so its fades need no off-screen pass.
         View shine = new View(this);
-        shine.setBackground(new Shine(radius, 1.25f * unit));  // a 2.5 px rim, 3 px once lifted
+        Shine light = new Shine(radius, 1.25f * unit);
+        shine.setBackground(light);  // a 2.5 px rim, 3 px once lifted
         shine.forceHasOverlappingRendering(false);
         shine.setAlpha(0f);
         tile.addView(shine, match());
-        View glare = new View(this);
-        glare.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[]{0x00FFFFFF, 0x24FFFFFF, 0x00FFFFFF}));  // a 14% peak (tvOS: 10 to 15%)
-        glare.setRotation(18f);
-        glare.forceHasOverlappingRendering(false);  // one gradient: its fade needs no off-screen pass
-        glare.setAlpha(0f);
-        tile.addView(glare, new FrameLayout.LayoutParams(tileW * 45 / 100, tileH * 2, Gravity.CENTER_VERTICAL));
+        tile.setCameraDistance(Glass.leanCamera(tile));
+        // The light slides the other way as the card sways level.
+        ValueAnimator.AnimatorUpdateListener sway = x -> light.slide(shine, -tile.getRotationY() / Glass.LEAN, tile.getRotationX() / Glass.LEAN);
 
         // Only the grid's cards have a name under them: the dock's don't.
         Name label = inDock ? null : new Name(this, unit, Ui.font(this, "medium"));
@@ -1159,35 +1157,27 @@ public class MainActivity extends Activity {
                     }
                     shine.animate().cancel();
                     shine.setAlpha(1f);
-                    glare.animate().cancel();
-                    glare.setAlpha(0f);
+                    v.setRotationX(0);
+                    v.setRotationY(0);
+                    light.slide(shine, 0, 0);
                 } else {
-                    // Apple TV's jiggle: the card arrives with a small push in the direction the
-                    // remote moved, then the spring settles it as it lifts. None on a quick move,
-                    // nor for focus no arrow sent (Home, Back).
+                    // Apple TV's jiggle: the card arrives tilted back towards where the remote came
+                    // from, then sways level on the spring as it lifts. None on a quick move, nor
+                    // for focus no arrow sent (Home, Back).
                     if (byArrow && !fast) {
-                        v.setTranslationX(-Glass.dirX * dp(5));
-                        v.setTranslationY(-Glass.dirY * dp(5));
+                        v.setTranslationX(-Glass.dirX * dp(2));
+                        v.setTranslationY(-Glass.dirY * dp(2));
+                        v.setRotationY(-Glass.dirX * Glass.LEAN);
+                        v.setRotationX(Glass.dirY * Glass.LEAN);
                     }
-                    // No GPU layer: the glare and the shine animate inside the card, so one would
-                    // be re-rendered every frame anyway, at the cost of an extra pass.
+                    // No GPU layer: the shine animates inside the card, so one would be re-rendered
+                    // every frame anyway, at the cost of an extra pass.
                     v.animate().scaleX(FOCUS_SCALE).scaleY(FOCUS_SCALE).translationX(0).translationY(0)
+                            .rotationX(0).rotationY(0).setUpdateListener(sway)
                             .translationZ(dp(18)).setStartDelay(0).setDuration(fast ? 250 : 450).setInterpolator(LIFT).start();
                     if (label != null) {
                         label.animate().alpha(1f).translationY(tileH * (FOCUS_SCALE - 1f) / 2f).setDuration(fast ? 120 : 240)
                                 .setInterpolator(EASE).start();
-                    }
-                    // Liquid-glass illumination: a glare sweeps across once, entering from the side
-                    // focus came from. Skipped on quick moves, where it would only flicker.
-                    glare.animate().cancel();
-                    if (fast) {
-                        glare.setAlpha(0f);
-                    } else {
-                        boolean leftwards = byArrow && Glass.dirX < 0;
-                        glare.setTranslationX(leftwards ? tileW * 1.2f : -tileW * 0.7f);
-                        glare.setAlpha(1f);
-                        glare.animate().translationX(leftwards ? -tileW * 0.7f : tileW * 1.1f).alpha(0f).setStartDelay(60)
-                                .setDuration(700).setInterpolator(EASE).start();
                     }
                     shine.animate().alpha(1f).setDuration(260).setInterpolator(EASE).start();
                 }
@@ -1195,12 +1185,8 @@ public class MainActivity extends Activity {
                 onTileFocused(index);
             } else if (menuLayer != null && menuReturnFocus == v) {
                 // Its menu is open beside it: the card stays up, as on tvOS, until focus moves on.
-                glare.animate().cancel();
-                glare.setAlpha(0f);
             } else {
                 cell.setTranslationZ(0);
-                glare.animate().cancel();
-                glare.setAlpha(0f);
                 if (label != null) label.marquee(false);
                 if (snapFocus) {
                     // Focus put back elsewhere while Home is covered: down at once.
@@ -1210,6 +1196,9 @@ public class MainActivity extends Activity {
                     v.setTranslationX(0);
                     v.setTranslationY(0);
                     v.setTranslationZ(0);
+                    v.setRotationX(0);
+                    v.setRotationY(0);
+                    light.slide(shine, 0, 0);
                     if (label != null) {
                         label.animate().cancel();
                         label.setAlpha(0f);
@@ -1221,6 +1210,7 @@ public class MainActivity extends Activity {
                     // Down more slowly than the next card rises (tvOS's trail): on Apple's easeOut,
                     // with no overshoot.
                     v.animate().scaleX(1f).scaleY(1f).translationX(0).translationY(0).translationZ(0)
+                            .rotationX(0).rotationY(0).setUpdateListener(sway)
                             .setStartDelay(0).setDuration(fast ? 220 : 420).setInterpolator(EASE_OUT_QUAD).start();
                     if (label != null) label.animate().alpha(0f).translationY(0).setDuration(160).setInterpolator(EASE).start();
                     shine.animate().alpha(0f).setDuration(220).setInterpolator(EASE).start();
@@ -2194,14 +2184,24 @@ public class MainActivity extends Activity {
     /**
      * A focused icon's light (tvOS 26): the specular highlight, a soft round glow centred a fifth of
      * the icon's height above its top edge at 10% white (tvOS's own values), and a bright rim round
-     * the edge, strongest top-left with a second peak bottom-right, as the light falls on it. Its
-     * view is invisible at rest, so resting icons don't draw it at all.
+     * the edge, strongest top-left with a second peak bottom-right, as the light falls on it. The
+     * glow slides as the card sways. Its view is invisible at rest, so resting icons don't draw it at all.
      */
     static final class Shine extends Drawable {
         final float r, w;
         final Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
         final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
         final RectF box = new RectF();
+        float dx, dy;
+
+        /** The glow moved by up to a fifth of the icon (x and y -1..1), as `on`, its view, tilts. */
+        void slide(View on, float x, float y) {
+            float nx = x * box.width() * 0.22f, ny = y * box.height() * 0.22f;
+            if (nx == dx && ny == dy) return;
+            dx = nx;
+            dy = ny;
+            on.invalidate();
+        }
 
         /** r: the icon's corner radius; w: the rim's width (it grows with the lift). */
         Shine(float r, float w) {
@@ -2217,13 +2217,16 @@ public class MainActivity extends Activity {
             if (bw <= 0 || bh <= 0) return;
             glow.setShader(new RadialGradient(box.centerX(), box.top - bh * 0.2f, bw * 0.75f,
                     new int[]{0x1AFFFFFF, 0x0DFFFFFF, 0x00FFFFFF}, new float[]{0f, 0.45f, 1f}, Shader.TileMode.CLAMP));
-            rim.setShader(diagonal(box, new int[]{0xB3FFFFFF, 0x47FFFFFF, 0x1FFFFFFF, 0x38FFFFFF, 0x8CFFFFFF},
+            rim.setShader(diagonal(box, new int[]{0x66FFFFFF, 0x2EFFFFFF, 0x14FFFFFF, 0x24FFFFFF, 0x4DFFFFFF},
                     new float[]{0f, 0.22f, 0.5f, 0.78f, 1f}));
         }
 
         @Override public void draw(Canvas c) {
             if (box.isEmpty()) return;
-            c.drawRect(box, glow);
+            c.save();
+            c.translate(dx, dy);
+            c.drawRect(box.left - dx, box.top - dy, box.right - dx, box.bottom - dy, glow);
+            c.restore();
             // Inset by half its width, so the tile's rounded clip doesn't cut it.
             float in = w / 2f;
             c.drawRoundRect(box.left + in, box.top + in, box.right - in, box.bottom - in, r - in, r - in, rim);
@@ -4831,7 +4834,7 @@ public class MainActivity extends Activity {
         int i = key == null ? -1 : indexOfKey(key);
         if (i < 0) i = Math.min(focusedIndex, shown.size() - 1);
         // Focus up on the carousel or the status row stays there; only a card in the grid is put back,
-        // simply up (it was already), with no second lift and glare.
+        // simply up (it was already), with no second lift.
         if (inGrid) {
             snapFocus = true;
             focusIndex(i);
@@ -5740,7 +5743,7 @@ public class MainActivity extends Activity {
             panel.animate().scaleX(0.35f).scaleY(0.35f).alpha(0f).setDuration(210).setInterpolator(EASE_OUT_QUAD).withLayer()
                     .withEndAction(() -> root.removeView(m)).start();
         }
-        // The card never went down: focus simply returns to it, with no lift or glare replayed.
+        // The card never went down: focus simply returns to it, with no lift replayed.
         snapFocus = true;
         if (menuReturnFocus != null && menuReturnFocus.isAttachedToWindow()) menuReturnFocus.requestFocus();
         else focusIndex(focusedIndex, false);  // its card was redrawn meanwhile: focus never stays in the menu
