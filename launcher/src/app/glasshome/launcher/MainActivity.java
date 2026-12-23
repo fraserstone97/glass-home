@@ -4483,17 +4483,31 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Cards for four of Fire TV's apps, in the style of Google TV's; null for any other app.
+     * Cards for some of Fire TV's apps, as they are on Google TV; null for any other app.
      * BBC iPlayer and Sounds give their loading screen as their banner (a small logo on black, 1920 x 1080
      * and marked mdpi, so its 4x is too big to load): the middle of their square icon is the usual banner.
      * Prime Video's icon is its wide banner: its white logo, on Prime Video's blue.
+     * Channel 4's icon is wide and 5's banner is its square icon: drawn at their own shape, not stretched.
      * The Appstore has no banner: its logo, large on white like Google Play's, without its icon's square.
      */
     static Bitmap fireCard(AppEntry e) {
         boolean bbc = "uk.co.bbc.iplayer".equals(e.pkg) || "uk.co.bbc.sounds".equals(e.pkg);
         boolean prime = "com.amazon.firebat".equals(e.pkg);
         boolean store = "com.amazon.venezia".equals(e.pkg);
-        Drawable from = bbc || store ? e.icon : prime ? e.banner : null;
+        boolean four = "com.channel4.ondemand".equals(e.pkg);
+        Drawable from = bbc || store || four ? e.icon : prime ? e.banner : null;
+        if ("com.mobileiq.demand5".equals(e.pkg) && e.icon != null) {
+            // The icon's 5 fills 65 of its 108 units, and is 60 % of the card's height.
+            Bitmap b = Bitmap.createBitmap(640, 360, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(b);
+            c.drawColor(0xFF12253F);
+            int side = Math.round(360 * 0.60f * 108 / 65.3f);
+            Rect old = e.icon.copyBounds();
+            e.icon.setBounds((640 - side) / 2, (360 - side) / 2, (640 + side) / 2, (360 + side) / 2);
+            e.icon.draw(c);
+            e.icon.setBounds(old);
+            return b;
+        }
         if (!(from instanceof BitmapDrawable)) return null;
         Bitmap src = ((BitmapDrawable) from).getBitmap();
         if (src == null) return null;
@@ -4505,6 +4519,21 @@ public class MainActivity extends Activity {
             int ch = Math.round(src.getWidth() * h / (float) w), top = (src.getHeight() - ch) / 2;
             if (top < 0) return null;  // not a square icon
             c.drawBitmap(src, new Rect(0, top, src.getWidth(), top + ch), new Rect(0, 0, w, h), p);
+            return b;
+        }
+        if (four) {
+            if (src.getWidth() <= src.getHeight()) return null;  // Google TV's square icon: tvosCard draws it
+            p.setShader(new LinearGradient(0, 0, 0, h, 0xFF232326, 0xFF050506, Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, w, h, p);
+            p.setShader(null);
+            // A near-black 4 on light green: the darker, the more of the 4 there is, in white.
+            float k = 255f / (0xE0 - 0x14);
+            p.setColorFilter(new android.graphics.ColorMatrixColorFilter(new float[]{
+                    0, 0, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 0, 0, 255, 0, -k, 0, 0, 0xE0 * k}));
+            // Its 4 is 71 % of the icon's height, and 58 % of the card's.
+            float s = 0.58f / 0.71f, cw = w * s, ch = h * s;
+            float dx = cw * 0.007f, dy = ch * 0.015f;  // it sits a little off the icon's middle
+            c.drawBitmap(src, null, new RectF((w - cw) / 2 + dx, (h - ch) / 2 + dy, (w + cw) / 2 + dx, (h + ch) / 2 + dy), p);
             return b;
         }
         if (store) {
