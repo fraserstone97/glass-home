@@ -131,8 +131,8 @@ public class ControlCentreActivity extends Activity {
         heading = title(new TextView(this));
         titles.addView(heading);
         dateLine = new TextClock(this);
-        dateLine.setFormat24Hour("EEEE d MMMM");
-        dateLine.setFormat12Hour("EEEE d MMMM");
+        dateLine.setFormat24Hour("EEE d MMMM");
+        dateLine.setFormat12Hour("EEE d MMMM");
         dateLine.setTextColor(0x99FFFFFF);
         dateLine.setTypeface(Ui.font(this, "medium"));
         Ui.textSize(dateLine, 11.5f);
