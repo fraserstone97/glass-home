@@ -214,6 +214,15 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
+            <!-- A Fire TV remote's TV button, once Amazon's own Live TV app is off (what the button asks for, and that app's own guide). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="livetv" />
+                <data android:host="showLiveTVButtonContent" />
+                <data android:host="showGuideButtonContent" />
+                <data android:host="showEpg" />
+            </intent-filter>
         </activity>
 
         <!-- First-run setup (and Settings > Home Screen > Run Setup Again): opens and closes like the other pages. -->
