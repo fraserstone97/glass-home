@@ -4456,13 +4456,28 @@ public class MainActivity extends Activity {
             e.from = null;
             if (openCard(e)) return;
             e.banner = e.bannerRes != 0 ? ai.loadBanner(pm) : null;
-            Bitmap fire = fireCard(e);
-            if (fire != null) {
-                e.banner = new BitmapDrawable(getResources(), fire);
-                e.tileArt = tileArt(e.banner);
-                e.drawn = true;
-                return;
-            }
+        }
+        // While Home is starting, a busy stick now and then leaves a picture out without an error (a blank
+        // tile, or Prime Video with no smile), never the same one: drawn until it comes out alike twice.
+        Drawable icon = e.icon, banner = e.banner;
+        Bitmap last = null;
+        for (int i = 0; i < 5; i++) {
+            e.icon = icon;
+            e.banner = banner;
+            paintCard(pm, e);
+            if (e.tileArt == null || last != null && last.sameAs(e.tileArt)) return;
+            last = e.tileArt;
+        }
+    }
+
+    /** One go at an app's card, from its icon and banner as loaded (drawCard). */
+    void paintCard(PackageManager pm, AppEntry e) {
+        Bitmap fire = fireCard(e);
+        if (fire != null) {
+            e.banner = new BitmapDrawable(getResources(), fire);
+            e.tileArt = tileArt(e.banner);
+            e.drawn = true;
+            return;
         }
         boolean zoom = e.banner != null && ZOOM_BANNER_PKGS.contains(FireTv.usual(e.pkg));
         boolean card = !zoom && (e.banner == null || TVOS_CARD_PKGS.contains(FireTv.usual(e.pkg)));
