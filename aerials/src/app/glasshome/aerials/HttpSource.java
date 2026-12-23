@@ -23,13 +23,18 @@ import java.util.concurrent.Future;
  * media server can't fetch these files itself, so the app does it over a normal connection.
  * Apple's files keep their index at the very end, so with the size known up front (aerials.json)
  * the last chunk is fetched straight away, alongside the first. Once the player has read the
- * index it reads in order: the next four chunks (some 14 seconds) are fetched ahead, to ride out
+ * index it reads in order: the next ten chunks (some 35 seconds; fewer where an app gets less memory) are fetched ahead, to ride out
  * a slow spell on weak Wi-Fi, and only the last one played is kept. The player comes back to the index
  * every few seconds, so that stays: fetched again each time, it froze the picture on a slow connection.
  */
 final class HttpSource extends MediaDataSource {
 
-    static final int CHUNK = 4 << 20, KEEP = 1, AHEAD = 4;
+    static final int CHUNK = 4 << 20, KEEP = 1;
+    /** Two clips' worth take about half of what the app may have. */
+    static final int AHEAD = (int) Math.max(4, Math.min(10, Runtime.getRuntime().maxMemory() * 55 / 100 / (2 * CHUNK) - 2));
+
+    /** How many chunks to fetch ahead now: fewer once another clip needs the connection more. */
+    volatile int ahead = AHEAD;
 
     final String url;
     final ExecutorService pool = Executors.newFixedThreadPool(2);
@@ -53,25 +58,30 @@ final class HttpSource extends MediaDataSource {
     }
 
     /**
-     * A clip to play. Its index is fetched now, or comes from disk with its first chunk when the
-     * last session kept it as the opener (head and tail; see AerialPlayer.keepOpener).
+     * A clip to play. Its index is fetched now, or comes from disk with its first chunks when the
+     * last session kept it as the opener (parts, the index last; see AerialPlayer.keepOpener).
      */
-    HttpSource(String url, long size, File head, File tail) {
+    HttpSource(String url, long size, File[] parts) {
         this(url, size);
-        if (head != null) kept(0, head);
-        if (tail != null) kept(lastChunk(), tail);
-        else prefetch(lastChunk());
+        if (parts == null) {
+            prefetch(lastChunk());
+            return;
+        }
+        for (int i = 0; i < parts.length - 1; i++) kept(i, parts[i]);
+        kept(lastChunk(), parts[parts.length - 1]);
     }
 
     /**
-     * Saves a clip's first and last chunks to files, for the next session's opener. Blocking:
-     * for a background thread.
+     * Saves a clip's first chunks and its last to files, for the next session's opener. Blocking:
+     * for a background thread. Each part waits for its turn first.
      */
-    static void save(String url, long size, File head, File tail) throws IOException {
+    static void save(String url, long size, File[] parts, Runnable turn) throws IOException {
         HttpSource s = new HttpSource(url, size);
         try {
-            write(s.fetch(0), head);
-            write(s.fetch(s.lastChunk()), tail);
+            for (int i = 0; i < parts.length; i++) {
+                turn.run();
+                write(s.fetch(i == parts.length - 1 ? s.lastChunk() : i), parts[i]);
+            }
         } finally {
             s.close();
         }
@@ -107,7 +117,7 @@ final class HttpSource extends MediaDataSource {
             reached(i);
             byte[] data = chunk(i);
             if (i > 0) indexed = true;
-            if (indexed) ready(AHEAD);
+            if (indexed) ready(ahead);
             int from = (int) (at - i * CHUNK);
             int n = Math.min(length - done, data.length - from);
             if (n <= 0) break;
@@ -158,7 +168,7 @@ final class HttpSource extends MediaDataSource {
         return f;
     }
 
-    /** A chunk kept on disk, read on the pool and then deleted; fetched as usual if it won't read whole. */
+    /** A chunk kept on disk, read on the pool; fetched as usual if it won't read whole. */
     synchronized void kept(long index, File f) {
         long length = Math.min(size, (index + 1) * CHUNK) - index * CHUNK;
         chunks.put(index, pool.submit(() -> {
@@ -171,7 +181,6 @@ final class HttpSource extends MediaDataSource {
             } catch (IOException ignored) {
                 // fetched instead
             }
-            f.delete();
             return b != null && b.length == length ? b : fetch(index);
         }));
     }
