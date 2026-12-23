@@ -1576,6 +1576,11 @@ public class MainActivity extends Activity {
             "com.tcl.dashboard", "com.tcl.t_solo", "com.tcl.suspension", "com.tubitv", "com.tcl.tv"));
 
     /** System/utility apps that get a drawn tvOS-style card instead of their Android art. */
+    /** Parts of Fire OS that list themselves as apps: no card, not even in More Apps. */
+    static final Set<String> FIRE_PARTS = new HashSet<>(Arrays.asList(
+            "com.amazon.smarthomemapviewapp", "com.android.providers.downloads.ui", "com.android.documentsui",
+            "com.amazon.ftv.profilepicker", "com.amazon.ftv.screensaver", "com.amazon.ssm", "com.amazon.vizzini.ftvcds"));
+
     static final Set<String> TVOS_CARD_PKGS = new HashSet<>(Arrays.asList(
             TV_SETTINGS, "com.android.vending", "com.mitv.dream",
             // Their own banners crowd the logo and the name; as on Apple TV, the icon on its colour.
@@ -4478,15 +4483,17 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Fire TV's versions of three apps, drawn to look as they do on Google TV; null for any other app.
+     * Cards for four of Fire TV's apps, in the style of Google TV's; null for any other app.
      * BBC iPlayer and Sounds give their loading screen as their banner (a small logo on black, 1920 x 1080
      * and marked mdpi, so its 4x is too big to load): the middle of their square icon is the usual banner.
      * Prime Video's icon is its wide banner: its white logo, on Prime Video's blue.
+     * The Appstore has no banner: its logo, large on white like Google Play's, without its icon's square.
      */
     static Bitmap fireCard(AppEntry e) {
         boolean bbc = "uk.co.bbc.iplayer".equals(e.pkg) || "uk.co.bbc.sounds".equals(e.pkg);
         boolean prime = "com.amazon.firebat".equals(e.pkg);
-        Drawable from = bbc ? e.icon : prime ? e.banner : null;
+        boolean store = "com.amazon.venezia".equals(e.pkg);
+        Drawable from = bbc || store ? e.icon : prime ? e.banner : null;
         if (!(from instanceof BitmapDrawable)) return null;
         Bitmap src = ((BitmapDrawable) from).getBitmap();
         if (src == null) return null;
@@ -4498,6 +4505,16 @@ public class MainActivity extends Activity {
             int ch = Math.round(src.getWidth() * h / (float) w), top = (src.getHeight() - ch) / 2;
             if (top < 0) return null;  // not a square icon
             c.drawBitmap(src, new Rect(0, top, src.getWidth(), top + ch), new Rect(0, 0, w, h), p);
+            return b;
+        }
+        if (store) {
+            p.setShader(new LinearGradient(0, 0, 0, h, 0xFFFFFFFF, 0xFFE6E7EC, Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, w, h, p);
+            p.setShader(null);
+            // Multiplied, so the icon's own white leaves the card as it is.
+            p.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.MULTIPLY));
+            float side = h * 1.12f, x = (w - side) / 2f, y = (h - side) / 2f - h * 0.03f;
+            c.drawBitmap(src, null, new RectF(x, y, x + side, y + side), p);
             return b;
         }
         p.setShader(new LinearGradient(0, 0, 0, h, lighten(0xFF0578FF, 0.07f), lighten(0xFF0578FF, -0.06f), Shader.TileMode.CLAMP));
@@ -4759,6 +4776,7 @@ public class MainActivity extends Activity {
             // Home's own activities aren't cards on it, but for the Guide, an app of its own.
             boolean guide = ai.packageName.equals(getPackageName()) && GuideActivity.class.getName().equals(ai.name);
             if (!guide && (ai.packageName.equals(getPackageName()) || pkgs.contains(ai.packageName) || NOT_APPS.contains(ai.packageName))) continue;
+            if (FIRE_PARTS.contains(ai.packageName)) continue;
             ComponentName cn = new ComponentName(ai.packageName, ai.name);
             String key = cn.flattenToShortString(), label = ri.loadLabel(pm).toString();
             // An update installs a new file (a new path, a new date): unchanged, the card is kept.
