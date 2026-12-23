@@ -197,8 +197,8 @@ final class AppSwitcher {
      */
     static Bitmap cardArt(MainActivity home, MainActivity.AppEntry e, int w, int h) {
         Drawable d = e.banner;
-        boolean drawn = e.bannerRes == 0 || MainActivity.TVOS_CARD_PKGS.contains(e.pkg)
-                || MainActivity.ZOOM_BANNER_PKGS.contains(e.pkg);
+        boolean drawn = e.bannerRes == 0 || MainActivity.TVOS_CARD_PKGS.contains(FireTv.usual(e.pkg))
+                || MainActivity.ZOOM_BANNER_PKGS.contains(FireTv.usual(e.pkg));
         if (!drawn) {
             Drawable big = home.hiRes(home.getPackageManager(), e.pkg, e.bannerRes, null);
             if (big != null) d = big;

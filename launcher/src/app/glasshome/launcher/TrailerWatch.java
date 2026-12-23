@@ -158,7 +158,7 @@ final class TrailerWatch {
         try {
             List<MediaController> all = sessions.getActiveSessions(listener);
             for (MediaController c : all) {
-                if (DetailActivity.YOUTUBE.equals(c.getPackageName())) {
+                if (DetailActivity.youTube().equals(c.getPackageName())) {
                     now = c;
                     break;
                 }
@@ -327,7 +327,7 @@ final class TrailerWatch {
             events.getNextEvent(e);
             if (e.getEventType() == UsageEvents.Event.ACTIVITY_RESUMED) front = e.getPackageName();
         }
-        return front == null || DetailActivity.YOUTUBE.equals(front);  // no history to go by: as it was asked
+        return front == null || DetailActivity.youTube().equals(front);  // no history to go by: as it was asked
     }
 
     /**

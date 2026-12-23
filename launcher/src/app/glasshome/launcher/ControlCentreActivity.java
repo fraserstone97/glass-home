@@ -344,16 +344,16 @@ public class ControlCentreActivity extends Activity {
                 if (SleepReceiver.sleepNow(this)) finish();
                 else Perms.requestAdmin(this);
             });
-            button("house", "Home", v -> open(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)));
-            button("gear", "Settings", v -> open(new Intent(Settings.ACTION_SETTINGS)));
+            button("house", "Home", v -> open(FireTv.home(this)));
+            button("gear", "Settings", v -> open(FireTv.settings(Settings.ACTION_SETTINGS)));
             nowPlayingRow();
             Tiles g = new Tiles(dp(TILE_W), dp(TILE_H), dp(GAP));
             if (Inputs.any(this)) g.add("hdmi", "Inputs", null, this::showInputs);
             g.add("picture", "Picture", null,
-                    v -> open(tvSettings(Settings.ACTION_DISPLAY_SETTINGS, Settings.ACTION_SETTINGS)));
+                    v -> open(tvSettings(Settings.ACTION_DISPLAY_SETTINGS, FireTv.on ? Settings.ACTION_DISPLAY_SETTINGS : Settings.ACTION_SETTINGS)));
             g.add("audio", "Sound", () -> SpeakerMute.muted() ? "Muted" : audioOutput(),
                     v -> open(tvSettings("com.android.tv.action.VIEW_SOUND_SETTINGS", "android.settings.SOUND_SETTINGS")));
-            g.add("wifi", "Wi-Fi", this::wifiName, v -> open(new Intent(Settings.ACTION_WIFI_SETTINGS)));
+            g.add("wifi", "Wi-Fi", this::wifiName, v -> open(FireTv.settings(Settings.ACTION_WIFI_SETTINGS)));
             g.add("bluetooth", "Bluetooth", null,
                     v -> open(tvSettings("com.android.tv.settings.ACCESSORIES_CONNECTED_DEVICES", Settings.ACTION_BLUETOOTH_SETTINGS)));
             g.add("timer", "Sleep Timer", this::timerState, this::showSleep);
@@ -955,7 +955,8 @@ public class ControlCentreActivity extends Activity {
         Intent dream = new Intent(Intent.ACTION_MAIN).setClassName("com.android.systemui", "com.android.systemui.Somnambulator");
         String chosen = Settings.Secure.getString(c.getContentResolver(), "screensaver_components");
         boolean ours = chosen == null || chosen.isEmpty() || chosen.startsWith("app.glasshome.aerials/")
-                || "0".equals(Settings.Secure.getString(c.getContentResolver(), "screensaver_enabled"));
+                || "0".equals(Settings.Secure.getString(c.getContentResolver(), "screensaver_enabled"))
+                || FireTv.on;  // where Amazon's may be the only one it lets be chosen
         PackageManager pm = c.getPackageManager();
         if ((ours || dream.resolveActivity(pm) == null) && aerials.resolveActivity(pm) != null) return aerials;
         return dream;
@@ -963,6 +964,7 @@ public class ControlCentreActivity extends Activity {
 
     /** The TV's own screen for an action, or a general one when this TV has no such screen. */
     Intent tvSettings(String action, String fallback) {
+        if (FireTv.on) return FireTv.settings(fallback);
         Intent i = new Intent(action);
         return i.resolveActivity(getPackageManager()) != null ? i : new Intent(fallback);
     }

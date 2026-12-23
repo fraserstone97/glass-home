@@ -27,10 +27,11 @@ import java.util.Set;
  *   adb shell content call --uri content://app.glasshome.launcher.copy --method import --arg DATA
  * Sign-ins never go: a Jellyfin server travels as its address, and the other TV signs in itself.
  * Nor does what belongs to one place (the weather's city, inputs' names, speakers, what's been seen).
+ * "guide" says which app the Guide opens for each broadcaster, and with what (FireTv.guide).
  * Close Home after an import (am force-stop): it reads its settings once, as it starts.
  */
 public final class CopyProvider extends ContentProvider {
-    private static final List<String> STORES = Arrays.asList("home", "sounds", "weather", "suggestions", "inputs", "setup", "jellyfin");
+    private static final List<String> STORES = Arrays.asList("home", "sounds", "weather", "suggestions", "inputs", "setup", "jellyfin", FireTv.STORE);
     private static final Set<String> JELLYFIN = new HashSet<>(Arrays.asList(Jellyfin.K_SERVER, Jellyfin.K_NAME, Jellyfin.K_ID));
     private static final Set<String> WEATHER = new HashSet<>(Arrays.asList(
             Weather.K_ENABLED, Weather.K_UNITS, Weather.K_SOURCE, Weather.K_REFRESH));
@@ -59,6 +60,9 @@ public final class CopyProvider extends ContentProvider {
             } else if (method.equals("import") && arg != null) {
                 int n = write(c, new JSONObject(new String(Base64.decode(arg, Base64.DEFAULT), StandardCharsets.UTF_8)));
                 out.putString("done", n + " settings");
+                FireTv.forget();
+            } else if (method.equals("guide")) {
+                out.putString("data", Base64.encodeToString(FireTv.guide().getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP));
             }
         } catch (Exception e) {
             out.putString("error", e.getClass().getSimpleName());

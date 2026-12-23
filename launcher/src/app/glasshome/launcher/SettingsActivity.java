@@ -574,7 +574,7 @@ public class SettingsActivity extends Activity {
             return missing == 0 ? "" : missing + " Not Allowed";
         });
         nav(ABOUT, null);
-        hint(row("TV Settings", null, () -> Suggestions.start(this, new Intent(Settings.ACTION_SETTINGS))),
+        hint(row("TV Settings", null, () -> Suggestions.start(this, FireTv.settings(Settings.ACTION_SETTINGS))),
                 "The TV’s own settings: picture, sound, network and more.");
     }
 
@@ -1042,7 +1042,7 @@ public class SettingsActivity extends Activity {
         refused = true;
         Perms.alert(this, "Can’t Change This Here", "This TV only lets its own settings change it.",
                 new String[]{"Open TV Settings", "Cancel"}, -1, w -> {
-                    if (w == 0) Suggestions.start(this, new Intent(Settings.ACTION_SETTINGS));
+                    if (w == 0) Suggestions.start(this, FireTv.settings(Settings.ACTION_SETTINGS));
                 });
     }
 
@@ -1278,7 +1278,7 @@ public class SettingsActivity extends Activity {
         for (int i = 0; i < n; i++) {
             Suggestions.Provider p = Suggestions.PROVIDERS.get(i);
             names[i] = p.name;
-            if (!Suggestions.installed(this, p.pkg)) notes[i] = "Not Installed";
+            if (!Suggestions.installed(this, p.pkg())) notes[i] = "Not Installed";
             on[i] = cur.contains(String.valueOf(p.id));
         }
         chooseMany("Apps", names, notes, on, (w, c) -> {

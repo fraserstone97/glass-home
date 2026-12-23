@@ -219,7 +219,7 @@ public class TrailerActivity extends Activity {
         failed = true;
         Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=" + key))
                 .putExtra("force_fullscreen", true).putExtra("finish_on_ended", true);
-        if (Suggestions.installed(this, DetailActivity.YOUTUBE)) i.setPackage(DetailActivity.YOUTUBE);
+        if (Suggestions.installed(this, DetailActivity.youTube())) i.setPackage(DetailActivity.youTube());
         try {
             startActivity(i);
         } catch (android.content.ActivityNotFoundException e) {
