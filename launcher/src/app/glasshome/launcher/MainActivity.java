@@ -1597,7 +1597,7 @@ public class MainActivity extends Activity {
         try {
             Drawable d = pm.getResourcesForApplication(pkg).getDrawableForDensity(res, DisplayMetrics.DENSITY_XXXHIGH, null);
             return d != null ? d : fallback;
-        } catch (Exception ex) {
+        } catch (Exception | OutOfMemoryError ex) {  // a banner far bigger than a tile
             return fallback;
         }
     }
@@ -4450,6 +4450,13 @@ public class MainActivity extends Activity {
             e.from = null;
             if (openCard(e)) return;
             e.banner = e.bannerRes != 0 ? ai.loadBanner(pm) : null;
+            Bitmap fire = fireCard(e);
+            if (fire != null) {
+                e.banner = new BitmapDrawable(getResources(), fire);
+                e.tileArt = tileArt(e.banner);
+                e.drawn = true;
+                return;
+            }
         }
         boolean zoom = e.banner != null && ZOOM_BANNER_PKGS.contains(e.pkg);
         boolean card = !zoom && (e.banner == null || TVOS_CARD_PKGS.contains(e.pkg));
@@ -4468,6 +4475,40 @@ public class MainActivity extends Activity {
         Drawable big = own ? hiRes(pm, e.pkg, e.bannerRes, e.banner) : e.banner;
         e.tileArt = tileArt(big != e.banner && sameArt(big, e.banner) ? big : e.banner);
         e.drawn = zoom || card;
+    }
+
+    /**
+     * Fire TV's versions of three apps, drawn to look as they do on Google TV; null for any other app.
+     * BBC iPlayer and Sounds give their loading screen as their banner (a small logo on black, 1920 x 1080
+     * and marked mdpi, so its 4x is too big to load): the middle of their square icon is the usual banner.
+     * Prime Video's icon is its wide banner: its white logo, on Prime Video's blue.
+     */
+    static Bitmap fireCard(AppEntry e) {
+        boolean bbc = "uk.co.bbc.iplayer".equals(e.pkg) || "uk.co.bbc.sounds".equals(e.pkg);
+        boolean prime = "com.amazon.firebat".equals(e.pkg);
+        Drawable from = bbc ? e.icon : prime ? e.banner : null;
+        if (!(from instanceof BitmapDrawable)) return null;
+        Bitmap src = ((BitmapDrawable) from).getBitmap();
+        if (src == null) return null;
+        int w = 640, h = 360;
+        Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
+        if (bbc) {
+            int ch = Math.round(src.getWidth() * h / (float) w), top = (src.getHeight() - ch) / 2;
+            if (top < 0) return null;  // not a square icon
+            c.drawBitmap(src, new Rect(0, top, src.getWidth(), top + ch), new Rect(0, 0, w, h), p);
+            return b;
+        }
+        p.setShader(new LinearGradient(0, 0, 0, h, lighten(0xFF0578FF, 0.07f), lighten(0xFF0578FF, -0.06f), Shader.TileMode.CLAMP));
+        c.drawRect(0, 0, w, h, p);
+        p.setShader(null);
+        // The banner's own blue has no red in it and the logo is white: red is how much logo there is.
+        p.setColorFilter(new android.graphics.ColorMatrixColorFilter(new float[]{
+                0, 0, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 0, 0, 255, 1, 0, 0, 0, 0}));
+        float in = 0.105f;
+        c.drawBitmap(src, null, new RectF(w * in, h * in, w * (1 - in), h * (1 - in)), p);
+        return b;
     }
 
     // ---------------------------------------------------------------- saved cards
