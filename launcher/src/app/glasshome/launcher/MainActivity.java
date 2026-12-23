@@ -4501,7 +4501,7 @@ public class MainActivity extends Activity {
             Bitmap b = Bitmap.createBitmap(640, 360, Bitmap.Config.ARGB_8888);
             Canvas c = new Canvas(b);
             c.drawColor(0xFF12253F);
-            int side = Math.round(360 * 0.60f * 108 / 65.3f);
+            int side = Math.round(360 * 0.603f * 108 / 65.3f);
             Rect old = e.icon.copyBounds();
             e.icon.setBounds((640 - side) / 2, (360 - side) / 2, (640 + side) / 2, (360 + side) / 2);
             e.icon.draw(c);
@@ -4516,9 +4516,16 @@ public class MainActivity extends Activity {
         Canvas c = new Canvas(b);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
         if (bbc) {
-            int ch = Math.round(src.getWidth() * h / (float) w), top = (src.getHeight() - ch) / 2;
-            if (top < 0) return null;  // not a square icon
-            c.drawBitmap(src, new Rect(0, top, src.getWidth(), top + ch), new Rect(0, 0, w, h), p);
+            if (src.getHeight() < src.getWidth()) return null;  // not a square icon
+            // The banner's logo is 95 % the size of the icon's, and a touch higher; the icon's edges carry on outwards.
+            float k = w * 0.951f / src.getWidth();
+            android.graphics.Matrix m = new android.graphics.Matrix();
+            m.setScale(k, k);
+            m.postTranslate((w - src.getWidth() * k) / 2f, (h - src.getHeight() * k) / 2f - 2f);
+            android.graphics.BitmapShader art = new android.graphics.BitmapShader(src, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            art.setLocalMatrix(m);
+            p.setShader(art);
+            c.drawRect(0, 0, w, h, p);
             return b;
         }
         if (four) {
@@ -4552,9 +4559,26 @@ public class MainActivity extends Activity {
         // The banner's own blue has no red in it and the logo is white: red is how much logo there is.
         p.setColorFilter(new android.graphics.ColorMatrixColorFilter(new float[]{
                 0, 0, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 0, 0, 255, 1, 0, 0, 0, 0}));
-        float in = 0.105f;
-        c.drawBitmap(src, null, new RectF(w * in, h * in, w * (1 - in), h * (1 - in)), p);
+        // Its words and smile go where the TCL's newer logo has them. Places are in the banner's 320 x 180.
+        float u = src.getWidth() / 320f;
+        if (Math.abs(src.getHeight() - 180 * u) > 1) return b;
+        Bitmap logo = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas l = new Canvas(logo);
+        primePart(l, src, u, p, 28, 51, 292, 100, 1.5485f, 1.615f, 118.7f - 30 * 1.5485f, 119.3f - 53 * 1.615f);
+        primePart(l, src, u, p, 91, 100, 230, 135, 1.3185f, 1.39f, 256.3f - 93 * 1.3185f, 197.2f - 101 * 1.39f);
+        // The soft shadow tvosCard gives a glyph.
+        Paint sp = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        sp.setColorFilter(new android.graphics.PorterDuffColorFilter(0x38000000, android.graphics.PorterDuff.Mode.SRC_IN));
+        sp.setMaskFilter(new android.graphics.BlurMaskFilter(h * 0.025f, android.graphics.BlurMaskFilter.Blur.NORMAL));
+        c.drawBitmap(logo.extractAlpha(), 0, h * 0.015f, sp);
+        c.drawBitmap(logo, 0, 0, null);
         return b;
+    }
+
+    /** One part of Prime Video's banner (l, t, r, b in its 320 x 180), scaled and moved to its place on the card. */
+    static void primePart(Canvas c, Bitmap src, float u, Paint p, int l, int t, int r, int b, float sx, float sy, float dx, float dy) {
+        c.drawBitmap(src, new Rect(Math.round(l * u), Math.round(t * u), Math.round(r * u), Math.round(b * u)),
+                new RectF(l * sx + dx, t * sy + dy, r * sx + dx, b * sy + dy), p);
     }
 
     // ---------------------------------------------------------------- saved cards
