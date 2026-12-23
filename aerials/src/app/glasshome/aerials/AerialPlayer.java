@@ -89,8 +89,8 @@ final class AerialPlayer {
     /** How long the place name stays up after Up, and its fades. */
     static final int INFO_HOLD = 4000, INFO_IN = 450, INFO_OUT = 700;
 
-    /** How long after a session's first fade-up the next session's opener is fetched: well clear of its start. */
-    static final int OPENER_AFTER = 15000;
+    /** How many clips' starts to keep on disk (some 20 MB each), and how long into a session to begin fetching them. */
+    static final int STARTS = 5, STARTS_AFTER = 15000;
 
     /** Each close is logged under this tag: how long after it began the players still held were let go. */
     static final String TAG = "GlassAerials";
@@ -138,7 +138,7 @@ final class AerialPlayer {
         }
     }
 
-    /** One opener download at a time, across the screen saver and the preview. */
+    /** One start's download at a time, across the screen saver and the preview. */
     static final AtomicBoolean saving = new AtomicBoolean();
 
     final Handler handler = new Handler(Looper.getMainLooper());
@@ -166,9 +166,9 @@ final class AerialPlayer {
     /**
      * dissolving: the next clip is dissolving in over the live one; skipping: Right has asked for
      * the next clip now; fadingOut: the live clip is fading to black, the next not being ready;
-     * openerQueued: this session has set the next one's opener going (see keepOpener).
+     * startsQueued: this session has set keepStarts going.
      */
-    boolean playing, dissolving, skipping, fadingOut, openerQueued;
+    boolean playing, dissolving, skipping, fadingOut, startsQueued;
     /** Deck 1's opacity (see topAlpha), and the dissolve that drives it. */
     float topAlpha = 1f;
     ValueAnimator fade;
@@ -351,7 +351,7 @@ final class AerialPlayer {
         reveal(curtain);
         curtain.setAlpha(1f);
         conceal(info);
-        openerQueued = false;
+        startsQueued = false;
         retryAt = 0;
         playing = true;
         if (decks[0].surface && decks[1].surface) first();
@@ -489,64 +489,75 @@ final class AerialPlayer {
     }
 
     /**
-     * Keeps the next session's first clip on disk, its first chunks and its index (Apple TV plays
-     * aerials from storage, so they start at once). It is taken from the bag now, so it doesn't
-     * also play this session, and fetched quietly in the background, a chunk at a time whenever the
-     * clip on screen has all it wants. The last opener stays until then, for a session too short to
-     * fetch another.
+     * Keeps the starts of the next few clips on disk, each its first chunks and its index (Apple TV
+     * plays aerials from storage): a session opens at once, and so does each press of Right. They
+     * are taken from the bag now, so they don't also play before their turn, and fetched quietly in
+     * the background, a chunk at a time whenever the clip on screen has all it wants.
      */
-    final Runnable keepOpener = () -> {
-        SharedPreferences p = prefs();
-        if (!playing || clips.isEmpty()) return;
-        // Taken here, before the clip leaves the bag: while the other player (screen saver or
-        // preview) is saving one, a second save would lose its clip.
-        if (!saving.compareAndSet(false, true)) return;
-        Clip c = pick();
-        File[] next = opener("next.");
-        new Thread(() -> {
-            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
-            try {
-                HttpSource.save(c.url, c.size, next, this::yield);
-                p.edit().remove("opener").remove("openerSize").commit();
-                File[] now = opener("opener.");
-                for (int i = 0; i < now.length; i++) if (!next[i].renameTo(now[i])) return;
-                p.edit().putString("opener", c.url).putLong("openerSize", c.size).apply();
-            } catch (IOException | RuntimeException e) {
-                // the next session starts with the last opener again
-            } finally {
-                saving.set(false);
-            }
-        }, "AerialOpener").start();
+    final Runnable keepStarts = new Runnable() {
+        @Override public void run() {
+            // One at a time: the other player (screen saver or preview) may be saving one.
+            if (!playing || clips.isEmpty()) return;
+            handler.removeCallbacks(this);
+            handler.postDelayed(this, 5000);
+            if (starts().size() >= STARTS || !saving.compareAndSet(false, true)) return;
+            Clip c = pick();
+            new Thread(() -> {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
+                try {
+                    HttpSource.save(c.url, c.size, files(c), AerialPlayer.this::yield);
+                    List<String> kept = starts();
+                    kept.add(c.url);
+                    starts(kept);
+                } catch (IOException | RuntimeException e) {
+                    for (File f : files(c)) f.delete();
+                } finally {
+                    saving.set(false);
+                }
+            }, "AerialStarts").start();
+        }
     };
 
-    /** Waits (off the main thread) until the clip on screen has its chunks ahead, or three minutes at most. */
+    /** Waits (off the main thread) until the clip on screen has plenty ahead, or three minutes at most. */
     void yield() {
         for (int i = 0; i < 360; i++) {
             Deck d = live;
             HttpSource s = d == null ? null : d.src;
             if (!playing) return;
             // Nor while another clip is loading.
-            if (s != null && other(d).mp == null && s.ready(HttpSource.AHEAD)) return;
+            if (s != null && other(d).mp == null && s.ready(HttpSource.AHEAD / 2)) return;
             SystemClock.sleep(500);
         }
     }
 
-    /** An opener's files: its first chunks (some 20 seconds), then its last, the index. */
-    File[] opener(String prefix) {
-        String[] parts = {"head", "1", "2", "3", "4", "5", "tail"};
-        File[] f = new File[parts.length];
-        for (int i = 0; i < f.length; i++) f[i] = new File(ctx.getCacheDir(), prefix + parts[i]);
+    /** The files a clip's start is kept in: its first chunks (some 14 seconds), then its last, the index. */
+    File[] files(Clip c) {
+        File dir = new File(ctx.getCacheDir(), "starts");
+        dir.mkdirs();
+        File[] f = new File[5];
+        for (int i = 0; i < f.length; i++) f[i] = new File(dir, Integer.toHexString(c.url.hashCode()) + "." + c.size + "." + i);
         return f;
     }
 
-    /** The opener kept by the last session, if it is still good (the same file at Apple, every part on disk). */
-    Clip opener() {
-        SharedPreferences p = prefs();
-        String url = p.getString("opener", null);
-        if (url == null) return null;
-        long size = p.getLong("openerSize", -1);
-        for (File f : opener("opener.")) if (!f.isFile()) return null;
-        for (Clip c : clips) if (c.url.equals(url) && c.size == size) return c;
+    /** The clips whose starts are on disk, whole, by address: the first to play first. */
+    synchronized List<String> starts() {
+        List<String> kept = new ArrayList<>();
+        for (String url : prefs().getString("starts", "").split("\n")) {
+            Clip c = clip(url);
+            if (c == null) continue;
+            boolean whole = true;
+            for (File f : files(c)) whole &= f.isFile();
+            if (whole) kept.add(url);
+        }
+        return kept;
+    }
+
+    synchronized void starts(List<String> kept) {
+        prefs().edit().putString("starts", String.join("\n", kept)).apply();
+    }
+
+    Clip clip(String url) {
+        for (Clip c : clips) if (c.url.equals(url)) return c;
         return null;
     }
 
@@ -575,24 +586,29 @@ final class AerialPlayer {
         tx.setAlpha(sc, a).apply();
     }
 
-    /** The first clip of a session fades up from black on the bottom deck: the opener, if one was kept. */
+    /** The first clip of a session fades up from black on the bottom deck. */
     void first() {
         if (!playing || clips.isEmpty()) return;
         curtain.animate().cancel();
         reveal(curtain);
         curtain.setAlpha(1f);
         topAlpha(0f);
-        Clip c = opener();
-        if (c != null) load(decks[0], c, true, opener("opener."));
-        else load(decks[0], true);
+        load(decks[0], true);
     }
 
-    /** Loads the next clip onto a deck; startNow plays it as soon as it is ready. */
+    /** Loads the next clip onto a deck, one whose start is on disk if there is one; startNow plays it as soon as it is ready. */
     void load(Deck d, boolean startNow) {
-        load(d, pick(), startNow, null);
+        List<String> kept = starts();
+        if (kept.isEmpty()) {
+            load(d, pick(), startNow, null);
+            return;
+        }
+        Clip c = clip(kept.remove(0));
+        starts(kept);
+        load(d, c, startNow, files(c));
     }
 
-    /** load(), for a given clip; parts are its opener on disk (see keepOpener). */
+    /** load(), for a given clip; parts are its start on disk (see keepStarts), used once. */
     void load(Deck d, Clip clip, boolean startNow, File[] parts) {
         d.release();
         goneAt = 0;
@@ -704,9 +720,9 @@ final class AerialPlayer {
                     .withEndAction(() -> curtain.setVisibility(View.GONE)).start();
             handler.removeCallbacks(tick);
             handler.post(tick);
-            if (!openerQueued) {
-                openerQueued = true;
-                handler.postDelayed(keepOpener, OPENER_AFTER);
+            if (!startsQueued) {
+                startsQueued = true;
+                handler.postDelayed(keepStarts, STARTS_AFTER);
             }
             return;
         }

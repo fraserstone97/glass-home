@@ -58,8 +58,8 @@ final class HttpSource extends MediaDataSource {
     }
 
     /**
-     * A clip to play. Its index is fetched now, or comes from disk with its first chunks when the
-     * last session kept it as the opener (parts, the index last; see AerialPlayer.keepOpener).
+     * A clip to play. Its index is fetched now, or comes from disk with its first chunks when they
+     * were kept there (parts, the index last; see AerialPlayer.keepStarts).
      */
     HttpSource(String url, long size, File[] parts) {
         this(url, size);
@@ -72,7 +72,7 @@ final class HttpSource extends MediaDataSource {
     }
 
     /**
-     * Saves a clip's first chunks and its last to files, for the next session's opener. Blocking:
+     * Saves a clip's first chunks and its last to files, to start it from later. Blocking:
      * for a background thread. Each part waits for its turn first.
      */
     static void save(String url, long size, File[] parts, Runnable turn) throws IOException {
@@ -87,7 +87,7 @@ final class HttpSource extends MediaDataSource {
         }
     }
 
-    /** Written whole and then renamed, so a half-written file is never taken for an opener. */
+    /** Written whole and then renamed, so a half-written file is never taken for a start. */
     static void write(byte[] b, File f) throws IOException {
         File part = new File(f.getPath() + ".part");
         try (FileOutputStream o = new FileOutputStream(part)) {
@@ -168,7 +168,7 @@ final class HttpSource extends MediaDataSource {
         return f;
     }
 
-    /** A chunk kept on disk, read on the pool; fetched as usual if it won't read whole. */
+    /** A chunk kept on disk, read on the pool and then deleted; fetched as usual if it won't read whole. */
     synchronized void kept(long index, File f) {
         long length = Math.min(size, (index + 1) * CHUNK) - index * CHUNK;
         chunks.put(index, pool.submit(() -> {
@@ -181,6 +181,7 @@ final class HttpSource extends MediaDataSource {
             } catch (IOException ignored) {
                 // fetched instead
             }
+            f.delete();
             return b != null && b.length == length ? b : fetch(index);
         }));
     }
