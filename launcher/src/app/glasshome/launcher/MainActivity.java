@@ -866,8 +866,7 @@ public class MainActivity extends Activity {
         shelf.addView(swipeHint, shp);
         content.addView(shelf, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, shelfH));
 
-        // tvOS 26 status row (per Apple's Control Centre reference): plain time, then a glass
-        // Control Centre button that turns white and lifts when focused.
+        // Status row: the time on a glass pill, which opens Control Centre.
         int btn = dp(34);
         clockBox = new LinearLayout(this);
         clockBox.setOrientation(LinearLayout.HORIZONTAL);
@@ -906,11 +905,7 @@ public class MainActivity extends Activity {
         timeChip.setPadding(dp(15), 0, dp(15), 0);
         LiquidGlass chipGlass = pillGlass(btn / 2f);
         chipGlass.owner = timeChip;
-        GradientDrawable chipLit = new GradientDrawable();
-        chipLit.setCornerRadius(btn / 2f);
-        chipLit.setColor(Color.WHITE);
-        chipLit.setAlpha(0);
-        timeChip.setBackground(new android.graphics.drawable.LayerDrawable(new Drawable[]{chipGlass, chipLit}));
+        timeChip.setBackground(chipGlass);
         // No text shadow: the pill gives the contrast, and a blurred shadow is cut off at the
         // text's own edges, which showed as a faint dark box around the numbers.
         timeChip.addView(muteIcon, mlp);
@@ -920,27 +915,12 @@ public class MainActivity extends Activity {
         clockBox.addView(timeChip, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, btn));
 
         // The clock pill is Control Centre's one button (Fraser, 2026-12-14: no gear, the time
-        // alone), lit white with its contents darkened when focused, as the round gear button was.
+        // alone). Its glass lights up when focused, as the weather pill's does opposite.
         ccButton = timeChip;
         ccButton.setFocusable(true);
         ccButton.setClickable(true);
-        android.animation.ArgbEvaluator gearTint = new android.animation.ArgbEvaluator();
         ccButton.setOnFocusChangeListener((v, has) -> {
-            // The white plate fades over the glass and everything on it darkens with it, frame by
-            // frame (the same images, tinted, rather than new ones drawn and uploaded each time).
-            ValueAnimator fade = ValueAnimator.ofFloat(chipLit.getAlpha() / 255f, has ? 1f : 0f);
-            fade.setDuration(has ? 170 : 180);  // Glass.focus's timing, as every other plate
-            fade.setInterpolator(EASE);
-            fade.addUpdateListener(an -> {
-                float t = (float) an.getAnimatedValue();
-                chipLit.setAlpha(Math.round(t * 255));
-                int ink = (int) gearTint.evaluate(t, Color.WHITE, 0xFF111114);
-                time.setTextColor(ink);
-                for (ImageView g : new ImageView[]{muteIcon, timerIcon, netIcon}) {
-                    g.setColorFilter(ink, android.graphics.PorterDuff.Mode.SRC_IN);
-                }
-            });
-            fade.start();
+            chipGlass.lightUp(has);
             Glass.lift(v, has, 1.06f, 0);
         });
         ccButton.setOnClickListener(v -> openControlCentre());
