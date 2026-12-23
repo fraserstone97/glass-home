@@ -62,8 +62,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class AerialPlayer {
 
     static final PathInterpolator EASE = new PathInterpolator(0.25f, 0.1f, 0.25f, 1f);
+    /** A clip starts with this many chunks downloaded past the first (some 3 seconds each), or after this long without. */
+    static final int START = 1, STOCK_WAIT = 20000;
     /** Load the next clip this long before the current one ends; dissolve over the last XFADE. */
-    static final int PRELOAD = 20000, XFADE = 2200, FADE = 1400, PREPARE_TIMEOUT = 30000;
+    static final int PRELOAD = 30000, XFADE = 2200, FADE = 1400, PREPARE_TIMEOUT = 30000;
     /**
      * A session's first fade up from black: quicker than the fades between clips, and easing out
      * so most of the picture is there at once, as the screen saver has already waited for its
@@ -143,6 +145,9 @@ final class AerialPlayer {
     View curtain, info;
     TextView infoName, infoCaption;
     int failures;
+    /** The frames the live clip had played, and lost, when last counted (see behind). */
+    MediaPlayer counted;
+    long countedAt, framesThen, lostThen;
     /** Not before this (uptime) does tick load the next clip again, after one that failed. */
     long retryAt;
     /** When (uptime) the close began, or 0; and how many players it let go of straight away. */
@@ -584,11 +589,13 @@ final class AerialPlayer {
             mp.setOnPreparedListener(m -> {
                 if (m != d.mp) return;
                 m.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING);
-                d.prepared = true;
                 handler.removeCallbacks(timeout);
-                // Now, if asked (or for Right); at the dissolve point, unless the screen is already
-                // fading to black for want of it; or straight away when the screen is black waiting for it.
-                if (startNow || live == null || skipping || (dissolveDue() && !fadingOut)) begin(d);
+                stocked(d, START, () -> {
+                    d.prepared = true;
+                    // Now, if asked (or for Right); at the dissolve point, unless the screen is already
+                    // fading to black for want of it; or straight away when the screen is black waiting for it.
+                    if (startNow || live == null || skipping || (dissolveDue() && !fadingOut)) begin(d);
+                });
             });
             mp.setOnInfoListener((m, what, extra) -> {
                 if (m == d.mp && what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
@@ -727,6 +734,60 @@ final class AerialPlayer {
         }
     }
 
+    /**
+     * Runs then once a clip has n chunks downloaded past where it's reading, or after STOCK_WAIT
+     * without them. Not at all if the clip goes meanwhile.
+     */
+    void stocked(Deck d, int n, Runnable then) {
+        MediaPlayer m = d.mp;
+        long until = SystemClock.uptimeMillis() + STOCK_WAIT;
+        new Runnable() {
+            @Override public void run() {
+                if (!playing || m == null || m != d.mp) return;
+                if (d.src.ready(n) || SystemClock.uptimeMillis() > until) then.run();
+                else handler.postDelayed(this, 100);
+            }
+        }.run();
+    }
+
+    /**
+     * Whether a clip has fallen behind its own clock: once its download has run dry, the player
+     * takes every frame after for late and shows none of them, a frozen picture until the clip ends.
+     */
+    boolean behind(Deck d) {
+        if (Build.VERSION.SDK_INT < 26) return false;
+        long now = SystemClock.uptimeMillis();
+        if (d.mp == counted && now - countedAt < 1000) return false;
+        android.os.PersistableBundle b = d.mp.getMetrics();
+        if (b == null) return false;
+        Object f = b.get(MediaPlayer.MetricsConstants.FRAMES), x = b.get(MediaPlayer.MetricsConstants.FRAMES_DROPPED);
+        long all = f instanceof Number ? ((Number) f).longValue() : 0, lost = x instanceof Number ? ((Number) x).longValue() : 0;
+        boolean late = d.mp == counted && lost - lostThen > 5 && (lost - lostThen) * 2 > all - framesThen;
+        counted = d.mp;
+        countedAt = now;
+        framesThen = all;
+        lostThen = lost;
+        return late;
+    }
+
+    /** Holds a clip that's behind until more of it is here, then plays on from there: a seek sets its clock afresh. */
+    void catchUp(Deck d, int at) {
+        MediaPlayer m = d.mp;
+        m.pause();
+        stocked(d, START, () -> {
+            m.setOnSeekCompleteListener(x -> {
+                if (!playing || m != d.mp) return;
+                m.setOnSeekCompleteListener(null);
+                counted = null;
+                m.start();
+                handler.removeCallbacks(tick);
+                handler.post(tick);
+            });
+            if (Build.VERSION.SDK_INT >= 26) m.seekTo(at, MediaPlayer.SEEK_CLOSEST);
+            else m.seekTo(at);
+        });
+    }
+
     /** Watches the live clip: loads the next in good time, and starts it for the dissolve. */
     final Runnable tick = new Runnable() {
         @Override public void run() {
@@ -737,6 +798,10 @@ final class AerialPlayer {
                 at = d.mp.getCurrentPosition();
                 len = d.mp.getDuration();
             } catch (IllegalStateException e) {
+                return;
+            }
+            if (behind(d)) {
+                catchUp(d, at);
                 return;
             }
             Deck next = other(d);

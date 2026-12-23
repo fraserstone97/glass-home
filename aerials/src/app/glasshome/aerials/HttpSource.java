@@ -10,8 +10,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.util.LinkedHashMap;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -21,26 +23,27 @@ import java.util.concurrent.Future;
  * media server can't fetch these files itself, so the app does it over a normal connection.
  * Apple's files keep their index at the very end, so with the size known up front (aerials.json)
  * the last chunk is fetched straight away, alongside the first. Once the player has read the
- * index it reads in order: the next two chunks are fetched ahead, and only a couple already
- * played are kept.
+ * index it reads in order: the next four chunks (some 14 seconds) are fetched ahead, to ride out
+ * a slow spell on weak Wi-Fi, and only the last one played is kept. The player comes back to the index
+ * every few seconds, so that stays: fetched again each time, it froze the picture on a slow connection.
  */
 final class HttpSource extends MediaDataSource {
 
-    static final int CHUNK = 4 << 20, KEEP = 2, AHEAD = 2;
+    static final int CHUNK = 4 << 20, KEEP = 1, AHEAD = 4;
 
     final String url;
     final ExecutorService pool = Executors.newFixedThreadPool(2);
-    final Map<Long, Future<byte[]>> chunks = new LinkedHashMap<Long, Future<byte[]>>(16, 0.75f, true) {
-        @Override protected boolean removeEldestEntry(Map.Entry<Long, Future<byte[]>> e) {
-            return size() > KEEP + AHEAD;
-        }
-    };
+    final Map<Long, Future<byte[]>> chunks = new HashMap<>();
+    /** The chunks holding the index: read from far past where the film is. */
+    final Set<Long> index = new HashSet<>();
     final long size;
     /**
      * The player has been past the first chunk (to the index, or on through the film). Until then
      * nothing is read ahead, so the first chunk and the index never queue behind 8 MB of it.
      */
     boolean indexed;
+    /** The chunk of the film the player last read from. */
+    volatile long reading;
     volatile boolean closed;
 
     /** A file of a known size. */
@@ -100,17 +103,38 @@ final class HttpSource extends MediaDataSource {
         int done = 0;
         while (done < length && position + done < total) {
             long at = position + done;
-            long index = at / CHUNK;
-            byte[] data = chunk(index);
-            if (index > 0) indexed = true;
-            if (indexed) for (int a = 1; a <= AHEAD; a++) if ((index + a) * CHUNK < total) prefetch(index + a);
-            int from = (int) (at - index * CHUNK);
+            long i = at / CHUNK;
+            reached(i);
+            byte[] data = chunk(i);
+            if (i > 0) indexed = true;
+            if (indexed) ready(AHEAD);
+            int from = (int) (at - i * CHUNK);
             int n = Math.min(length - done, data.length - from);
             if (n <= 0) break;
             System.arraycopy(data, from, buffer, offset + done, n);
             done += n;
         }
         return done;
+    }
+
+    /** The player is reading from a chunk: notes where it is in the film, and lets go of what it's past. */
+    synchronized void reached(long i) {
+        if (i > reading + AHEAD + 1) index.add(i);
+        if (index.contains(i)) return;
+        reading = i;
+        chunks.keySet().removeIf(c -> !index.contains(c) && c != lastChunk() && (c < i - KEEP || c > i + AHEAD));
+    }
+
+    /**
+     * Whether the chunk being read and the next n are all here (fewer, near the end). Sets them
+     * going if they aren't.
+     */
+    synchronized boolean ready(int n) {
+        if (closed) return false;
+        indexed = true;
+        boolean all = true;
+        for (long i = reading; i <= Math.min(lastChunk(), reading + n); i++) all &= prefetch(i).isDone();
+        return all;
     }
 
     byte[] chunk(long index) throws IOException {
