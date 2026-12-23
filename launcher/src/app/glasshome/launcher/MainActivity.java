@@ -571,9 +571,12 @@ public class MainActivity extends Activity {
         resetIdle();
         if (settingsNext) {
             // Control Centre's Home Screen settings: opened from here, once Home is back in front.
-            settingsNext = false;
+            // Android 9 resumes Home for a moment to hand it the intent, pauses it, then resumes it for
+            // good: still asked for until it has opened, or the first of those used it up.
             handler.post(() -> {
-                if (resumed) startActivity(new Intent(this, SettingsActivity.class));
+                if (!resumed || !settingsNext) return;
+                settingsNext = false;
+                startActivity(new Intent(this, SettingsActivity.class));
             });
         }
         // Opened from the app list while another launcher is the home screen: offer once to take
