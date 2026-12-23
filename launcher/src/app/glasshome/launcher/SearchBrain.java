@@ -533,7 +533,7 @@ final class SearchBrain {
         }
         if (again) {
             List<Suggestions.Provider> found = new ArrayList<>();
-            for (Suggestions.Provider p : Suggestions.PROVIDERS) if (Suggestions.installed(c, p.pkg)) found.add(p);
+            for (Suggestions.Provider p : Suggestions.PROVIDERS) if (Suggestions.installed(c, p.pkg())) found.add(p);
             installed = Collections.unmodifiableList(found);
             installedAt = at;
         }

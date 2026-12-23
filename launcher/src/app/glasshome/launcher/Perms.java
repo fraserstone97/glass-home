@@ -7,6 +7,7 @@ import android.app.AppOpsManager;
 import android.app.NotificationManager;
 import android.app.admin.DevicePolicyManager;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -56,7 +57,7 @@ final class Perms {
     static Intent accessibilityScreen(Activity a) {
         Intent i = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
         ComponentName cn = i.resolveActivity(a.getPackageManager());
-        return cn == null || cn.getClassName().contains("Stub") ? null : i;
+        return cn == null || FireTv.empty(cn) ? null : i;
     }
 
     /** Device admin actually works only when Android's device-policy service is on. */
@@ -97,7 +98,7 @@ final class Perms {
     /** Starts a system screen if the TV really has it (many TVs map settings actions to empty stubs). */
     private static boolean tryStart(Activity a, Intent i) {
         ComponentName cn = i.resolveActivity(a.getPackageManager());
-        if (cn == null || cn.getClassName().contains("Stub")) return false;
+        if (cn == null || FireTv.empty(cn)) return false;
         try {
             a.startActivity(i);
             return true;
@@ -109,6 +110,7 @@ final class Perms {
     // ---------------------------------------------------------------- default home screen
 
     static boolean isDefaultHome(Activity a) {
+        if (FireTv.on) return FireTv.homeRedirected(a);
         Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
         android.content.pm.ResolveInfo ri = a.getPackageManager().resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY);
         return ri != null && ri.activityInfo != null && a.getPackageName().equals(ri.activityInfo.packageName);
@@ -119,6 +121,10 @@ final class Perms {
      * app settings (when it is a real screen), else Android's chooser, and only then the command.
      */
     static void requestDefaultHome(Activity a) {
+        if (FireTv.on) {
+            FireTv.openHomeRedirect(a);
+            return;
+        }
         if (isDefaultHome(a)) return;
         if (Build.VERSION.SDK_INT >= 29) {
             android.app.role.RoleManager rm = a.getSystemService(android.app.role.RoleManager.class);
@@ -178,7 +184,7 @@ final class Perms {
     }
 
     /** The App Switcher's recent apps, and which app is in front, come from Android's usage history. */
-    static boolean hasUsageAccess(Activity a) {
+    static boolean hasUsageAccess(Context a) {
         AppOpsManager ops = a.getSystemService(AppOpsManager.class);
         if (ops == null) return false;
         int uid = android.os.Process.myUid();

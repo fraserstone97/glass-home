@@ -393,7 +393,7 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         // Home twice (KeysService) opens the App Switcher; adb screenshots use --es panel cc|inputs|weather.
-        String panel = intent.getStringExtra("panel");
+        String panel = FireTv.homeTwice(intent) ? "switcher" : intent.getStringExtra("panel");
         if (panel != null) {
             closeMenu();
             if (panel.equals("cc")) openControlCentre();
@@ -578,8 +578,8 @@ public class MainActivity extends Activity {
         }
         // Opened from the app list while another launcher is the home screen: offer once to take
         // over. Whether it was asked comes first, so Android isn't asked for the home screen on
-        // every return once it has been.
-        if (SetupActivity.done(this) && !prefs.getBoolean("asked_default_home", false) && !Perms.isDefaultHome(this)) {
+        // every return once it has been. Not on a Fire TV, where Home Redirect does it.
+        if (!FireTv.on && SetupActivity.done(this) && !prefs.getBoolean("asked_default_home", false) && !Perms.isDefaultHome(this)) {
             prefs.edit().putBoolean("asked_default_home", true).apply();
             // A tvOS alert, as every other question in the app (its keys: see dispatchKeyEvent).
             String app = getString(R.string.app_name);
@@ -1897,36 +1897,37 @@ public class MainActivity extends Activity {
      */
     Bitmap tvosCard(AppEntry e) {
         int w = 640, h = 360;
+        String pkg = FireTv.usual(e.pkg);
         Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(b);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
-        boolean settings = TV_SETTINGS.equals(e.pkg);
+        boolean settings = TV_SETTINGS.equals(pkg);
         int top, bottom;
         if (settings) {                                  // tvOS Settings: silver
             top = 0xFFE9E9EE;
             bottom = 0xFFAFAFB8;
-        } else if ("com.android.vending".equals(e.pkg)) { // Google Play: its own colours on white
+        } else if ("com.android.vending".equals(pkg)) { // Google Play: its own colours on white
             top = 0xFFFFFFFF;
             bottom = 0xFFE6E7EC;
-        } else if ("com.channel4.ondemand".equals(e.pkg)) { // Channel 4: its white 4 on black
+        } else if ("com.channel4.ondemand".equals(pkg)) { // Channel 4: its white 4 on black
             top = 0xFF232326;
             bottom = 0xFF050506;
-        } else if ("com.tcl.ui_mediaCenter".equals(e.pkg)) { // Media Player: indigo
+        } else if ("com.tcl.ui_mediaCenter".equals(pkg)) { // Media Player: indigo
             top = 0xFF6E6BFF;
             bottom = 0xFF3528C9;
-        } else if ("com.tcl.gallery".equals(e.pkg)) {   // Gallery: warm sunset
+        } else if ("com.tcl.gallery".equals(pkg)) {   // Gallery: warm sunset
             top = 0xFFFFB347;
             bottom = 0xFFFF4F79;
-        } else if ("com.spotify.tv.android".equals(e.pkg)) { // Spotify's green logo on black
+        } else if ("com.spotify.tv.android".equals(pkg)) { // Spotify's green logo on black
             top = 0xFF242424;
             bottom = 0xFF050505;
-        } else if ("com.amazon.amazonvideo.livingroom".equals(e.pkg)) { // Prime Video: its own blue
+        } else if ("com.amazon.amazonvideo.livingroom".equals(pkg)) { // Prime Video: its own blue
             top = lighten(0xFF0578FF, 0.07f);
             bottom = lighten(0xFF0578FF, -0.06f);
-        } else if ("com.github.damontecres.wholphin".equals(e.pkg)) { // Wholphin: deep indigo into violet
+        } else if ("com.github.damontecres.wholphin".equals(pkg)) { // Wholphin: deep indigo into violet
             top = 0xFF3A2A8C;
             bottom = 0xFF120B33;
-        } else if ("org.videolan.vlc".equals(e.pkg)) {   // VLC: its white cone on orange, as on Apple TV
+        } else if ("org.videolan.vlc".equals(pkg)) {   // VLC: its white cone on orange, as on Apple TV
             top = 0xFFF8A00A;
             bottom = 0xFFE35C00;
         } else {                                         // vivid gradient in the app's own hue
@@ -1944,10 +1945,10 @@ public class MainActivity extends Activity {
             drawSettingsGear(c, w / 2f, h / 2f, h * 0.3f);
             return b;
         }
-        String drawn = "com.tcl.ui_mediaCenter".equals(e.pkg) ? "mediaplayer" : "com.tcl.gallery".equals(e.pkg) ? "photos"
-                : "org.videolan.vlc".equals(e.pkg) ? "vlc" : null;
-        boolean colour = "com.android.vending".equals(e.pkg) || "com.github.damontecres.wholphin".equals(e.pkg);
-        if ("com.github.damontecres.wholphin".equals(e.pkg)) {
+        String drawn = "com.tcl.ui_mediaCenter".equals(pkg) ? "mediaplayer" : "com.tcl.gallery".equals(pkg) ? "photos"
+                : "org.videolan.vlc".equals(pkg) ? "vlc" : null;
+        boolean colour = "com.android.vending".equals(pkg) || "com.github.damontecres.wholphin".equals(pkg);
+        if ("com.github.damontecres.wholphin".equals(pkg)) {
             // A soft glow in the cube's own blue-violet, behind where it sits.
             p.setShader(new RadialGradient(w / 2f, h / 2f, h * 0.62f, new int[]{0x887A5CFF, 0x223E7BFF, 0x00000000},
                     new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
@@ -1955,10 +1956,10 @@ public class MainActivity extends Activity {
             p.setShader(null);
         }
         // Cards that trim and fit their glyph draw it large first and shrink it, so it stays crisp.
-        int gs = "com.amazon.amazonvideo.livingroom".equals(e.pkg) ? h * 2 : TVOS_CARD_PKGS.contains(e.pkg) ? h : (int) (h * 0.5f);
+        int gs = "com.amazon.amazonvideo.livingroom".equals(pkg) ? h * 2 : TVOS_CARD_PKGS.contains(pkg) ? h : (int) (h * 0.5f);
         Bitmap glyph = drawn != null ? Glyphs.get(drawn, (int) (h * ("vlc".equals(drawn) ? 0.66f : 0.58f)), Color.WHITE)
                 : colour ? colourIcon(e, gs) : whiteGlyph(e, gs);
-        if ("com.channel4.ondemand".equals(e.pkg)) {
+        if ("com.channel4.ondemand".equals(pkg)) {
             // Channel 4: the icon's own "4" (its foreground layer), in white on black.
             // Its icon is a green square with a dark 4: keep the dark strokes, as white.
             Bitmap four = colourIcon(e, gs);
@@ -1986,13 +1987,13 @@ public class MainActivity extends Activity {
             c.drawRect(0, 0, w, h, p);
             p.setShader(null);
         }
-        if (glyph != null && "com.amazon.amazonvideo.livingroom".equals(e.pkg)) glyph = oneLine(glyph);
-        if (glyph != null && drawn == null && TVOS_CARD_PKGS.contains(e.pkg)) {
-            float fit = "com.amazon.amazonvideo.livingroom".equals(e.pkg) ? 1.12f
-                    : "com.github.damontecres.wholphin".equals(e.pkg) ? 0.66f : 0.58f;
+        if (glyph != null && "com.amazon.amazonvideo.livingroom".equals(pkg)) glyph = oneLine(glyph);
+        if (glyph != null && drawn == null && TVOS_CARD_PKGS.contains(pkg)) {
+            float fit = "com.amazon.amazonvideo.livingroom".equals(pkg) ? 1.12f
+                    : "com.github.damontecres.wholphin".equals(pkg) ? 0.66f : 0.58f;
             glyph = fitGlyph(glyph, (int) (h * fit));
         }
-        if (glyph != null && "com.spotify.tv.android".equals(e.pkg)) {
+        if (glyph != null && "com.spotify.tv.android".equals(pkg)) {
             // Spotify's logo in Spotify green, as on its Apple TV icon.
             Bitmap g = Bitmap.createBitmap(glyph.getWidth(), glyph.getHeight(), Bitmap.Config.ARGB_8888);
             Paint gp = new Paint(Paint.FILTER_BITMAP_FLAG);
@@ -3588,7 +3589,7 @@ public class MainActivity extends Activity {
         // Not installed: Get and the app's name, as Apple's offers say (no badge names it then).
         // Your library's titles say Open too: OK opens the title's page in your library's app,
         // where Play is (until a Continue Watching shelf, whose OK would play).
-        heroBtnText.setText(!mine && p != null && !installed(p.pkg) ? "Get " + p.name : "\u25B6  Open");
+        heroBtnText.setText(!mine && p != null && !installed(p.pkg()) ? "Get " + p.name : "\u25B6  Open");
         // The service's own app icon as its badge.
         String badge = badgeFor(it);
         Drawable appIcon = badge != null && installed(badge) ? badgeIcon(badge) : null;
@@ -3662,7 +3663,7 @@ public class MainActivity extends Activity {
     String badgeFor(Suggestions.Item it) {
         if (Jellyfin.isLibraryLink(it.link)) return libraryApp();
         Suggestions.Provider p = it.provider();
-        return p != null ? p.pkg : null;
+        return p != null ? p.pkg() : null;
     }
 
     /**
@@ -3994,7 +3995,7 @@ public class MainActivity extends Activity {
             if (!Suggestions.start(this, Jellyfin.view(Jellyfin.itemId(it.link), pkg))) return;
         } else {
             Suggestions.Provider p = it.provider();
-            pkg = p != null && installed(p.pkg) ? p.pkg : null;
+            pkg = p != null && installed(p.pkg()) ? p.pkg() : null;
             Suggestions.open(this, it);
             if (pkg == null) return;  // its Play Store page (or nothing): not an app to come back from
         }
@@ -4463,8 +4464,8 @@ public class MainActivity extends Activity {
                 return;
             }
         }
-        boolean zoom = e.banner != null && ZOOM_BANNER_PKGS.contains(e.pkg);
-        boolean card = !zoom && (e.banner == null || TVOS_CARD_PKGS.contains(e.pkg));
+        boolean zoom = e.banner != null && ZOOM_BANNER_PKGS.contains(FireTv.usual(e.pkg));
+        boolean card = !zoom && (e.banner == null || TVOS_CARD_PKGS.contains(FireTv.usual(e.pkg)));
         if (zoom || card) {
             // Built from the app's highest-resolution art, which is only held while drawing.
             Drawable icon = e.icon, banner = e.banner;
@@ -4700,6 +4701,13 @@ public class MainActivity extends Activity {
 
         for (String key : prefs.getString(PREF_ORDER, "").split(",")) {
             AppEntry e = pool.remove(key);
+            if (e == null && FireTv.on) {
+                // An order copied from another TV: the same app, whatever it's called here.
+                int slash = key.indexOf('/');
+                for (AppEntry x : slash < 0 ? Collections.<AppEntry>emptyList() : new ArrayList<>(pool.values())) {
+                    if (e == null && key.substring(0, slash).equals(FireTv.usual(x.pkg)) && !getPackageName().equals(x.pkg)) e = pool.remove(x.key);
+                }
+            }
             if (e != null) apps.add(e);
         }
         List<AppEntry> rest = new ArrayList<>(pool.values());
@@ -4745,7 +4753,7 @@ public class MainActivity extends Activity {
         s.pkg = TV_SETTINGS;
         s.label = "Settings";
         s.system = true;
-        s.launch = new Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        s.launch = FireTv.settings(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         try {
             s.banner = pm.getApplicationBanner(s.pkg);
             s.icon = pm.getApplicationIcon(s.pkg);
@@ -4762,7 +4770,7 @@ public class MainActivity extends Activity {
         if (INPUTS_KEY.equals(e.key)) return COLS;
         if (SEARCH_KEY.equals(e.key)) return 1999;  // just before Settings, as tvOS keeps it
         if (isSettings(e)) return 2000;
-        int i = DEFAULT_ORDER.indexOf(e.pkg);
+        int i = DEFAULT_ORDER.indexOf(FireTv.usual(e.pkg));
         return i < 0 ? 1000 : i < COLS ? i : i + 1;
     }
 
@@ -4828,7 +4836,7 @@ public class MainActivity extends Activity {
             ActivityInfo ai = ri.activityInfo;
             // Home's own activities aren't cards on it, but for the Guide, an app of its own.
             boolean guide = ai.packageName.equals(getPackageName()) && GuideActivity.class.getName().equals(ai.name);
-            if (!guide && (ai.packageName.equals(getPackageName()) || pkgs.contains(ai.packageName) || NOT_APPS.contains(ai.packageName))) continue;
+            if (!guide && (ai.packageName.equals(getPackageName()) || pkgs.contains(ai.packageName) || NOT_APPS.contains(ai.packageName) || FireTv.notApp(ai.packageName))) continue;
             if (FIRE_PARTS.contains(ai.packageName)) continue;
             ComponentName cn = new ComponentName(ai.packageName, ai.name);
             String key = cn.flattenToShortString(), label = ri.loadLabel(pm).toString();
@@ -5065,6 +5073,7 @@ public class MainActivity extends Activity {
     void rescanSoon() {
         badges.clear();
         installedApps.clear();
+        FireTv.forget();
         handler.removeCallbacks(reloadRun);
         handler.postDelayed(reloadRun, 600);
     }
@@ -5149,8 +5158,8 @@ public class MainActivity extends Activity {
         }
         if (!isSettings(a) && !getPackageName().equals(a.pkg)) {  // not Inputs or the Guide: they're Home's own
             labels.add("App Info");
-            actions.add(() -> startSafe(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.parse("package:" + a.pkg))));
+            actions.add(() -> startSafe(FireTv.orSettings(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + a.pkg)))));
             if (!a.system) {
                 labels.add("Uninstall");
                 actions.add(() -> startSafe(new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + a.pkg))));

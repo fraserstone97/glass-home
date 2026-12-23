@@ -60,14 +60,19 @@ final class Suggestions {
     /** A streaming service available in the UK: TMDB provider id, display name, Android TV package. */
     static final class Provider {
         final int id;
-        final String name, pkg, jwShort, jwTech;
+        final String name, usual, jwShort, jwTech;
 
         Provider(int id, String name, String pkg, String jwShort, String jwTech) {
             this.id = id;
             this.name = name;
-            this.pkg = pkg;
+            this.usual = pkg;
             this.jwShort = jwShort;
             this.jwTech = jwTech;
+        }
+
+        /** Its app on this TV (Fire TV has other names for some). */
+        String pkg() {
+            return FireTv.real(usual);
         }
     }
 
@@ -178,7 +183,7 @@ final class Suggestions {
     static Set<String> providers(Context c) {
         // Until chosen in Settings: the services this TV has installed, so nothing shows as "Get".
         Set<String> def = new HashSet<>();
-        for (Provider p : PROVIDERS) if (installed(c, p.pkg)) def.add(String.valueOf(p.id));
+        for (Provider p : PROVIDERS) if (installed(c, p.pkg())) def.add(String.valueOf(p.id));
         return new HashSet<>(prefs(c).getStringSet(K_PROVIDERS, def));
     }
 
@@ -352,7 +357,7 @@ final class Suggestions {
     /** The titles for the app with this package (its own top shelf, from today's lead), or an empty list. */
     static List<Item> forService(Context c, String pkg) {
         Provider p = null;
-        for (Provider q : PROVIDERS) if (q.pkg.equals(pkg)) p = q;
+        for (Provider q : PROVIDERS) if (q.pkg().equals(pkg)) p = q;
         List<Item> l = p == null ? null : byService(c).get(p.id);
         return l == null ? new ArrayList<>() : turned(new ArrayList<>(l));
     }
@@ -1118,20 +1123,20 @@ final class Suggestions {
     /**
      * Opens the title in its streaming app as directly as the app allows: JustWatch's link to the
      * title on that service first, then the app's own search for it (search intent, then its
-     * web-search link), falling back to launching the app, and to its Play Store page when it
+     * web-search link), falling back to launching the app, and to its page in the TV's app store when it
      * isn't installed.
      */
     static void open(Context c, Item it) {
         Provider p = it.provider();
         if (p == null) return;
-        if (!installed(c, p.pkg)) {
-            start(c, new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + p.pkg)));
+        if (!installed(c, p.pkg())) {
+            start(c, FireTv.store(p.usual, p.name));
             return;
         }
         String q = it.title;
         List<Intent> tries = new ArrayList<>();
-        if (it.link != null && !it.link.isEmpty()) tries.add(view(it.link, p.pkg));
-        Intent search = new Intent(Intent.ACTION_SEARCH).setPackage(p.pkg).putExtra(SearchManager.QUERY, q);
+        if (it.link != null && !it.link.isEmpty()) tries.add(view(it.link, p.pkg()));
+        Intent search = new Intent(Intent.ACTION_SEARCH).setPackage(p.pkg()).putExtra(SearchManager.QUERY, q);
         tries.add(search);
         String enc;
         try {
@@ -1140,18 +1145,18 @@ final class Suggestions {
             enc = q;
         }
         switch (p.id) {
-            case 8: tries.add(view("https://www.netflix.com/search?q=" + enc, p.pkg)); break;
-            case 9: tries.add(view("https://www.primevideo.com/search/?phrase=" + enc, p.pkg)); break;
-            case 38: tries.add(view("https://www.bbc.co.uk/iplayer/search?q=" + enc, p.pkg)); break;
-            case 350: tries.add(view("https://tv.apple.com/search?term=" + enc, p.pkg)); break;
-            case 337: tries.add(view("https://www.disneyplus.com/search?q=" + enc, p.pkg)); break;
+            case 8: tries.add(view("https://www.netflix.com/search?q=" + enc, p.pkg())); break;
+            case 9: tries.add(view("https://www.primevideo.com/search/?phrase=" + enc, p.pkg())); break;
+            case 38: tries.add(view("https://www.bbc.co.uk/iplayer/search?q=" + enc, p.pkg())); break;
+            case 350: tries.add(view("https://tv.apple.com/search?term=" + enc, p.pkg())); break;
+            case 337: tries.add(view("https://www.disneyplus.com/search?q=" + enc, p.pkg())); break;
             default: break;
         }
         PackageManager pm = c.getPackageManager();
         for (Intent i : tries) {
             if (i.resolveActivity(pm) != null && start(c, i)) return;
         }
-        Intent launch = launchIntent(c, p.pkg);
+        Intent launch = launchIntent(c, p.pkg());
         if (launch != null) start(c, launch);
     }
 

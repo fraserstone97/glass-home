@@ -406,7 +406,7 @@ public class GuideActivity extends Activity {
             subtitle.setText("");
             subtitle.setMinLines(0);
             subtitle.setVisibility(View.GONE);
-            setAction(!installed(ch) ? "Get " + ch.app : "com.channel5.my5".equals(ch.pkg) ? "Open My5" : "Watch Live");
+            setAction(!installed(ch) ? "Get " + ch.app : startOnly(ch) ? "Open My5" : "Watch Live");
             showArt(null);
             return;
         }
@@ -439,7 +439,7 @@ public class GuideActivity extends Activity {
         ui.postDelayed(aboutFocus, 200);
         // What OK will really do: My5 can't be sent to a channel or a programme, only opened or searched.
         // A programme not on yet: the channel as it is now.
-        boolean my5 = "com.channel5.my5".equals(ch.pkg);
+        boolean my5 = startOnly(ch);
         // Short, as Glassfin's and the Apple TV app's buttons are ("Play", "Resume"): the channel
         // is named over the title already. Later on, OK still opens the channel as it is now.
         if (!installed(ch)) setAction("Get " + ch.app);
@@ -810,8 +810,13 @@ public class GuideActivity extends Activity {
 
     // ---------------------------------------------------------------- opening
 
+    /** Its app can't be sent to a channel or a programme: My5, unless a link that does it was set for this TV. */
+    static boolean startOnly(GuideData.Channel ch) {
+        return "com.channel5.my5".equals(ch.pkg) && (ch.live == null || FireTv.live(ch.pkg, slug(ch), null) == null);
+    }
+
     boolean installed(GuideData.Channel ch) {
-        return Suggestions.installed(this, ch.pkg);
+        return Suggestions.installed(this, FireTv.real(ch.pkg));
     }
 
     /**
@@ -824,20 +829,20 @@ public class GuideActivity extends Activity {
     void open(GuideData.Show s, GuideData.Channel ch) {
         if (ch == null) return;
         if (!installed(ch)) {
-            Suggestions.start(this, new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + ch.pkg)));
+            Suggestions.start(this, FireTv.store(ch.pkg, ch.app));
             return;
         }
         long now = System.currentTimeMillis();
-        boolean my5 = "com.channel5.my5".equals(ch.pkg);
+        String app = FireTv.real(ch.pkg);
+        boolean my5 = startOnly(ch);
         List<Intent> tries = new ArrayList<>();
         boolean live = s == null || s.end > now;
         if (live) {
-            String link = liveLink(ch);
-            if (link != null && !my5) tries.add(Suggestions.view(link, ch.pkg));
+            tries.addAll(liveLinks(ch));
         } else {
             String link = catchUpLink(s);
-            if (link != null && !my5) tries.add(Suggestions.view(link, ch.pkg));
-            tries.add(new Intent(Intent.ACTION_SEARCH).setPackage(ch.pkg).putExtra(SearchManager.QUERY, s.title));
+            if (link != null && !my5) tries.add(Suggestions.view(link, app));
+            tries.add(new Intent(Intent.ACTION_SEARCH).setPackage(app).putExtra(SearchManager.QUERY, s.title));
         }
         android.content.pm.PackageManager pm = getPackageManager();
         for (Intent i : tries) {
@@ -850,8 +855,22 @@ public class GuideActivity extends Activity {
                 return;
             }
         }
-        Intent launch = Suggestions.launchIntent(this, ch.pkg);
+        Intent launch = Suggestions.launchIntent(this, app);
         if (launch != null) Suggestions.start(this, launch);
+    }
+
+    /** The ways to open the channel live in its app, best first; none for an app that can only be opened at its start. */
+    static List<Intent> liveLinks(GuideData.Channel ch) {
+        List<Intent> out = new ArrayList<>();
+        if (ch.live == null) return out;
+        Intent set = FireTv.live(ch.pkg, slug(ch), iplayerId(ch));
+        if (set != null) out.add(set);
+        if (startOnly(ch)) return out;
+        String link = liveLink(ch), app = FireTv.real(ch.pkg);
+        if (link != null) out.add(Suggestions.view(link, app));
+        // Fire TV's iPlayer may be another build of it: its web page too, if it takes that.
+        if (FireTv.on) out.add(Suggestions.view(ch.live, app));
+        return out;
     }
 
     /** iPlayer's channel ids, by the channel's page on bbc.co.uk (what Freely lists). */
@@ -866,18 +885,27 @@ public class GuideActivity extends Activity {
 
     static final String IPLAYER_TV = "https://www.live.bbctvapps.co.uk/tap/iplayer/ait/launch/iplayer.aitx?deeplink=tv/playback/";
 
+    /** The channel's name at the end of its live page's address (bbcone, itv2). */
+    static String slug(GuideData.Channel ch) {
+        return Uri.parse(ch.live).getLastPathSegment();
+    }
+
+    static String iplayerId(GuideData.Channel ch) {
+        String slug = slug(ch);
+        return slug == null ? null : IPLAYER.get(slug);
+    }
+
     /** The channel live: iPlayer's TV link (its web page doesn't open the app), else the channel's page. */
     static String liveLink(GuideData.Channel ch) {
         if (ch.live == null) return null;
         if ("bbc.iplayer.android".equals(ch.pkg)) {
-            String slug = Uri.parse(ch.live).getLastPathSegment();
-            String id = slug == null ? null : IPLAYER.get(slug);
+            String id = iplayerId(ch);
             return id == null ? null : IPLAYER_TV + id;
         }
         if ("air.ITVMobilePlayer".equals(ch.pkg)) {
             // ITVX opens a channel live for any itv.com link with ?channel= (its name, as Freely's
             // hub/itv, hub/itv2 ... end); the hub link itself only opens the app.
-            String name = Uri.parse(ch.live).getLastPathSegment();
+            String name = slug(ch);
             return name == null ? null : "https://www.itv.com/watch?channel=" + name;
         }
         return ch.live;

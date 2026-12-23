@@ -1666,11 +1666,11 @@ public class DetailActivity extends Activity {
      * of our own (TrailerActivity).
      */
     void playTrailer(String key) {
-        if (Suggestions.installed(this, YOUTUBE)) {
+        if (Suggestions.installed(this, youTube())) {
             boolean follow = TrailerWatch.possible(this);
             // From the start (t=0): signed in, YouTube would go on from where a trailer was left.
             Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=" + key + "&t=0"))
-                    .setPackage(YOUTUBE);
+                    .setPackage(youTube());
             if (!follow) i.putExtra("force_fullscreen", true).putExtra("finish_on_ended", true);
             try {
                 startActivity(i);
@@ -1685,7 +1685,10 @@ public class DetailActivity extends Activity {
         overridePendingTransition(R.anim.page_in, R.anim.hold);
     }
 
-    static final String YOUTUBE = "com.google.android.youtube.tv";
+    /** YouTube's app on this TV. */
+    static String youTube() {
+        return FireTv.real("com.google.android.youtube.tv");
+    }
 
     /**
      * Cast first, then up to two directors, ten in all: {name, character, "Director" or null}, from
@@ -1965,7 +1968,7 @@ public class DetailActivity extends Activity {
             by.put(key, of);
         }
         // Tiers of one service (with ads, premium) open the one app.
-        if (of.pkg == null) of.pkg = APPS.get(tech);
+        if (of.pkg == null) of.pkg = FireTv.real(APPS.get(tech));
         if (of.icon == null && !icon.isEmpty()) of.icon = icon;
         return of;
     }
@@ -2017,7 +2020,7 @@ public class DetailActivity extends Activity {
     void open(Offer o) {
         if (o.pkg == null) return;
         if (!Suggestions.installed(this, o.pkg)) {
-            Suggestions.start(this, new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + o.pkg)));
+            Suggestions.start(this, FireTv.store(o.pkg, o.service));
             return;
         }
         if (o.url != null && !o.url.isEmpty()) {

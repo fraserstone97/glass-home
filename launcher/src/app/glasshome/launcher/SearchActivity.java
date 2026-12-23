@@ -921,6 +921,7 @@ public class SearchActivity extends Activity {
 
     /** A speech recogniser that is not the Google/Gemini voice app (e.g. Google's speech services). */
     ComponentName recognitionService() {
+        if (FireTv.on) return null;  // its mic button is Alexa's, and never reaches an app
         List<ResolveInfo> l = getPackageManager().queryIntentServices(
                 new Intent(RecognitionService.SERVICE_INTERFACE), 0);
         for (ResolveInfo r : l) {
@@ -3405,12 +3406,12 @@ public class SearchActivity extends Activity {
         PackageManager pm = getPackageManager();
         int bw = u(110), bh = u(62);
         for (Suggestions.Provider p : mine) {
-            if (BANNERS.containsKey(p.pkg)) continue;
+            if (BANNERS.containsKey(p.pkg())) continue;
             Drawable d = null;
             try {
-                Intent launch = Suggestions.launchIntent(this, p.pkg);
+                Intent launch = Suggestions.launchIntent(this, p.pkg());
                 if (launch != null) d = pm.getActivityBanner(launch);
-                if (d == null) d = pm.getApplicationBanner(p.pkg);
+                if (d == null) d = pm.getApplicationBanner(p.pkg());
             } catch (Exception ignored) {
                 // no banner: the name alone
             }
@@ -3419,8 +3420,8 @@ public class SearchActivity extends Activity {
             d.setBounds(0, 0, bw, bh);
             d.draw(new Canvas(b));
             Bitmap glow = Ui.blur(b, 12, 18, 3, 3);
-            if (glow != null) GLOWS.put(p.pkg, Suggestions.onGpu(glow));
-            BANNERS.put(p.pkg, Suggestions.onGpu(b));
+            if (glow != null) GLOWS.put(p.pkg(), Suggestions.onGpu(glow));
+            BANNERS.put(p.pkg(), Suggestions.onGpu(b));
         }
         if (mine.equals(services)) return;
         services = mine;
@@ -3499,13 +3500,13 @@ public class SearchActivity extends Activity {
             art.setBackgroundColor(0xFF1C1C1E);
             // The service's own colours, blurred and dimmed behind its logo (Prime Video's blue,
             // ITVX's green), as tvOS's app tiles glow, rather than a grey card.
-            Bitmap glow = GLOWS.get(r.service.pkg);
+            Bitmap glow = GLOWS.get(r.service.pkg());
             if (glow != null) {
                 art.setImageBitmap(glow);
                 art.setColorFilter(0x8C000000, android.graphics.PorterDuff.Mode.SRC_ATOP);
             }
             box.addView(art, new FrameLayout.LayoutParams(w, h));
-            Bitmap banner = BANNERS.get(r.service.pkg);
+            Bitmap banner = BANNERS.get(r.service.pkg());
             if (banner != null) {
                 ImageView logo = new ImageView(this);
                 logo.setImageBitmap(banner);
