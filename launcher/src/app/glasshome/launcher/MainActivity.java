@@ -389,9 +389,13 @@ public class MainActivity extends Activity {
     /** How long after the cards change they're saved: well clear of start-up and the carousel's first pictures. */
     static final long SAVE_CARDS_MS = 15_000;
 
+    /** Home was pressed in an app on a Fire TV: Home Redirect opens Home with a half-second fade, shortened as Home arrives. */
+    boolean homeIn;
+
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        homeIn = FireTv.on && away && intent.hasCategory(Intent.CATEGORY_HOME);
         // Home twice (KeysService) opens the App Switcher; adb screenshots use --es panel cc|inputs|weather.
         String panel = FireTv.homeTwice(intent) ? "switcher" : intent.getStringExtra("panel");
         if (panel != null) {
@@ -529,6 +533,8 @@ public class MainActivity extends Activity {
         super.onResume();
         resumed = true;
         away = false;
+        if (homeIn) overridePendingTransition(R.anim.home_in, R.anim.home_under);
+        homeIn = false;
         KeysService.ensureOn(this);
         CastAwake.hold(this);
         SpeakerMute.start(this);
@@ -3605,9 +3611,13 @@ public class MainActivity extends Activity {
         int sw = Math.round(w * scale), sh = Math.round(h * scale);
         Bitmap b = Bitmap.createBitmap(big, big, Bitmap.Config.ARGB_8888);
         Rect old = src.copyBounds();
-        src.setBounds((big - sw) / 2, (big - sh) / 2, (big - sw) / 2 + sw, (big - sh) / 2 + sh);
-        src.draw(new Canvas(b));
-        src.setBounds(old);
+        if ("com.amazon.firebat".equals(pkg) && src instanceof BitmapDrawable && w * 9 >= h * 15) {
+            primeSquare(new Canvas(b), ((BitmapDrawable) src).getBitmap(), big);
+        } else {
+            src.setBounds((big - sw) / 2, (big - sh) / 2, (big - sw) / 2 + sw, (big - sh) / 2 + sh);
+            src.draw(new Canvas(b));
+            src.setBounds(old);
+        }
         while (b.getWidth() / 2 >= px) {
             Bitmap half = Bitmap.createScaledBitmap(b, b.getWidth() / 2, b.getHeight() / 2, true);
             b.recycle();
@@ -3621,6 +3631,23 @@ public class MainActivity extends Activity {
         Drawable out = new BitmapDrawable(getResources(), b);
         smoothBadges.put(pkg, new Object[] {d.getConstantState(), out});
         return out;
+    }
+
+    /**
+     * Prime Video's icon on a Fire TV is a wide picture with its words right across, which a square cuts
+     * short: its words one above the other over the smile instead, as on its square icon elsewhere, on
+     * its card's blue. Places are in the icon's 320 x 180, on a square of 172.
+     */
+    static void primeSquare(Canvas c, Bitmap wide, int side) {
+        float s = side / 172f, u = wide.getWidth() / 320f;
+        c.drawColor(0xFF0578FF);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        // White on a blue with next to no red in it: red is how much logo there is.
+        p.setColorFilter(new android.graphics.ColorMatrixColorFilter(new float[]{
+                0, 0, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 0, 0, 255, 1.085f, 0, 0, 0, -11}));
+        primePart(c, wide, u, p, 24, 48, 161, 101, s, s, (17.5f - 24) * s, (20 - 48) * s);
+        primePart(c, wide, u, p, 163, 48, 296, 97, s, s, (19.5f - 163) * s, (66 - 48) * s);
+        primePart(c, wide, u, p, 88, 98, 234, 137, s, s, (13 - 88) * s, (112 - 98) * s);
     }
 
     /** Apps' icons and whether they're installed, asked on every slide: kept until an app changes. */
@@ -4005,6 +4032,11 @@ public class MainActivity extends Activity {
 
     /** tvOS-style launch: the app opens out of its tile. */
     void launchAnimated(View tile, AppEntry a) {
+        launchAnimated(tile, a, true);
+    }
+
+    /** atStart: an app the Guide left on a channel opens at its front page (not from the App Switcher, which goes back to it). */
+    void launchAnimated(View tile, AppEntry a, boolean atStart) {
         if (INPUTS_KEY.equals(a.key)) {
             openInputs();
             return;
@@ -4015,7 +4047,7 @@ public class MainActivity extends Activity {
         // picture to blur, nothing for Home to draw, and no wait before the app starts.
         int w = Math.round(tile.getWidth() * tile.getScaleX());
         int h = Math.round(tile.getHeight() * tile.getScaleY());
-        Intent launch = a.launch;
+        Intent launch = atStart ? Suggestions.atStart(this, a.launch) : a.launch;
         if (SEARCH_KEY.equals(a.key)) {
             // Search, being Home's own, closes back into the card as tvOS apps do: it's told where.
             int[] at = new int[2];
@@ -4444,13 +4476,27 @@ public class MainActivity extends Activity {
         // tile, or Prime Video with no smile), never the same one: drawn until it comes out alike twice.
         Drawable icon = e.icon, banner = e.banner;
         Bitmap last = null;
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < 8; i++) {
             e.icon = icon;
             e.banner = banner;
             paintCard(pm, e);
+            if (blank(e.tileArt)) {  // nothing in it at all, which would come out alike too
+                android.os.SystemClock.sleep(150);
+                last = null;
+                continue;
+            }
             if (e.tileArt == null || last != null && last.sameAs(e.tileArt)) return;
             last = e.tileArt;
         }
+    }
+
+    /** A card with no picture in it: see-through from corner to corner. */
+    static boolean blank(Bitmap b) {
+        if (b == null || b.isRecycled()) return false;
+        for (int y = 1; y < 8; y++) {
+            for (int x = 1; x < 12; x++) if (Color.alpha(b.getPixel(b.getWidth() * x / 12, b.getHeight() * y / 8)) != 0) return false;
+        }
+        return true;
     }
 
     /** One go at an app's card, from its icon and banner as loaded (drawCard). */
@@ -4611,7 +4657,7 @@ public class MainActivity extends Activity {
         if (f == null || !f.exists()) return false;
         try (java.io.DataInputStream in = new java.io.DataInputStream(new java.io.BufferedInputStream(new java.io.FileInputStream(f)))) {
             Bitmap tile = picture(in), drawn = in.readBoolean() ? picture(in) : null;
-            if (tile == null) throw new java.io.IOException("unreadable");
+            if (tile == null || blank(tile)) throw new java.io.IOException("unreadable");
             tile.setHasMipMap(true);
             tile.prepareToDraw();
             e.tileArt = tile;
@@ -4651,7 +4697,7 @@ public class MainActivity extends Activity {
             Set<String> keep = new HashSet<>();
             for (AppEntry e : list) {
                 File f = cardFile(e);
-                if (f == null || e.tileArt == null || e.tileArt.isRecycled()) continue;
+                if (f == null || e.tileArt == null || e.tileArt.isRecycled() || blank(e.tileArt)) continue;
                 keep.add(f.getName());
                 if (f.exists()) continue;
                 Drawable b = e.drawn ? e.banner : null;

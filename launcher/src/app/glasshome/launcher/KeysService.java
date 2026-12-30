@@ -183,7 +183,7 @@ public class KeysService extends AccessibilityService {
         }
         TrailerWatch.stop();  // another app, chosen: a trailer playing now no longer comes back
         Intent i = Suggestions.launchIntent(this, FireTv.real(target));
-        if (i != null) Suggestions.start(this, i);
+        if (i != null) Suggestions.start(this, Suggestions.atStart(this, i));
     }
 
     /**

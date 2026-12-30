@@ -406,7 +406,7 @@ final class AppSwitcher {
                 // own card is Home, already underneath: the switcher just goes.
                 if (!down && pressed == k) {
                     if (sel == apps.size()) close();
-                    else home.launchAnimated(cards.get(sel), apps.get(sel));
+                    else home.launchAnimated(cards.get(sel), apps.get(sel), false);
                 }
                 return true;
             case KeyEvent.KEYCODE_BACK:

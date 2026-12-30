@@ -850,6 +850,7 @@ public class GuideActivity extends Activity {
             // showed, and drops the link.
             if (Intent.ACTION_VIEW.equals(i.getAction())) i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
             if (i.resolveActivity(pm) != null && Suggestions.start(this, i)) {
+                Suggestions.leftOnChannel(this, app, Intent.ACTION_VIEW.equals(i.getAction()));
                 // Live on iPlayer: past "Select who's watching" without a press.
                 if (live && KeysService.IPLAYER.equals(ch.pkg)) KeysService.pickIPlayerProfile();
                 return;

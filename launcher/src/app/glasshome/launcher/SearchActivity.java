@@ -3870,7 +3870,7 @@ public class SearchActivity extends Activity {
         if (r == resolving) return;  // still being found
         dropOpening();
         if (r.appLaunch != null) {
-            Suggestions.start(this, r.appLaunch);
+            Suggestions.start(this, Suggestions.atStart(this, r.appLaunch));
             return;
         }
         if (r.id == null && r.jellyfin != null) {  // only in your library: straight to it in Glassfin

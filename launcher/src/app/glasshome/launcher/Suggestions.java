@@ -1167,6 +1167,27 @@ final class Suggestions {
         return i != null ? i : pm.getLaunchIntentForPackage(pkg);
     }
 
+    /** Apps the Guide last opened on a channel or programme, which they'd still be showing (GuideActivity.open). */
+    private static SharedPreferences onChannel(Context c) {
+        return c.getSharedPreferences("on_channel", Context.MODE_PRIVATE);
+    }
+
+    static void leftOnChannel(Context c, String pkg, boolean on) {
+        if (on) onChannel(c).edit().putBoolean(pkg, true).apply();
+        else if (onChannel(c).contains(pkg)) onChannel(c).edit().remove(pkg).apply();
+    }
+
+    /**
+     * An app's own start, from its card or button. One the Guide left on a channel starts afresh, at
+     * its front page: Android would otherwise only bring it back as it was, playing live TV.
+     */
+    static Intent atStart(Context c, Intent launch) {
+        String pkg = launch == null ? null : launch.getComponent() != null ? launch.getComponent().getPackageName() : launch.getPackage();
+        if (pkg == null || !onChannel(c).contains(pkg)) return launch;
+        leftOnChannel(c, pkg, false);
+        return new Intent(launch).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+    }
+
     static Intent view(String url, String pkg) {
         return new Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage(pkg);
     }
