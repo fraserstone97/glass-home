@@ -15,6 +15,10 @@
     <style name="PageTheme" parent="HomeTheme">
         <item name="android:windowAnimationStyle">@style/PageAnimations</item>
     </style>
+    <!-- The Guide: no blank page of the system's while it starts (GuideActivity.FIRST_MS). -->
+    <style name="GuideTheme" parent="PageTheme">
+        <item name="android:windowDisablePreview">true</item>
+    </style>
     <style name="PageAnimations" parent="@android:style/Animation.Activity">
         <item name="android:activityOpenEnterAnimation">@anim/page_in</item>
         <item name="android:activityOpenExitAnimation">@anim/hold</item>

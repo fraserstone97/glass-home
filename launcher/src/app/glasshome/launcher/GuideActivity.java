@@ -146,8 +146,24 @@ public class GuideActivity extends Activity {
         grid.setFocusable(true);
         grid.requestFocus();
         showLoading();
+        root.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                if (channels.isEmpty() && !failed && SystemClock.uptimeMillis() - openedAt < FIRST_MS) {
+                    root.postInvalidateDelayed(16);  // asked again next frame
+                    return false;
+                }
+                root.getViewTreeObserver().removeOnPreDrawListener(this);
+                return true;
+            }
+        });
         work.execute(this::start);
     }
+
+    /**
+     * How long what was on screen stays while the first listings are read, so the Guide fades in with
+     * something in it: it opened on its bare black page, 0.7 s of it on a Fire TV. Then "Loading".
+     */
+    static final long FIRST_MS = 1500;
 
     /** Back from an app it opened, or from standby. */
     @Override
@@ -940,6 +956,8 @@ public class GuideActivity extends Activity {
             grid.home(true);
             return;
         }
+        // Kept, on a Fire TV: opened again (the remote's TV button) it's there at once.
+        if (FireTv.on && isTaskRoot() && moveTaskToBack(true)) return;
         super.onBackPressed();
     }
 
