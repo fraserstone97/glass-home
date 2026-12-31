@@ -59,6 +59,7 @@ public class KeysService extends AccessibilityService {
         running = this;
         CastAwake.hold(this);  // from start-up, before Home is first seen
         SpeakerMute.attach(this);  // the speakers' mute, over any app
+        QuietKeys.attach(this);  // a Fire TV's own clicks, kept off
     }
 
     @Override
@@ -69,6 +70,7 @@ public class KeysService extends AccessibilityService {
         keptKey = -1;
         SleepWarning.hide(true);  // its window goes with the service; the timer runs on without it
         SpeakerMute.detach();
+        QuietKeys.detach(this);
         return super.onUnbind(i);
     }
 

@@ -13,6 +13,8 @@
     <!-- Settings > Screen Saver (the TV's own screen saver and turn-off settings), and the
          remote-buttons helper put back on after a force stop switched it off (granted over adb). -->
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+    <!-- A Fire TV's own navigation clicks, kept off (QuietKeys; allowed over adb, never asked for). -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
     <!-- Home's network status and Control Centre's Wi-Fi name (Android only gives it with location). -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
